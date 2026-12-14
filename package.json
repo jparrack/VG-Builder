@@ -1,0 +1,18 @@
+{
+  "name": "vg-builder",
+  "productName": "VG Builder",
+  "version": "0.2.0",
+  "description": "Track the assets and tools used in your video game projects.",
+  "main": "src/main.js",
+  "private": true,
+  "scripts": {
+    "start": "electron .",
+    "check": "node --check src/main.js && node --check src/preload.js && node --check src/store.js && node --check src/scanner.js && node --check src/installed.js && node --check src/installer.js && node --check src/renderer/app.js",
+    "test": "node test/smoke.js && node test/installed.js",
+    "package": "node scripts/package-win.js",
+    "package:arm64": "node scripts/package-win.js --arch arm64"
+  },
+  "devDependencies": {
+    "electron": "^45.7.0"
+  }
+}

@@ -1,0 +1,284 @@
+'use strict';
+const { app, BrowserWindow, ipcMain, dialog, shell, protocol, net, Menu, clipboard } = require('electron');
+const path = require('node:path');
+const fs = require('node:fs');
+const fsp = fs.promises;
+const { pathToFileURL } = require('node:url');
+const { Store, META_DIR } = require('./store');
+const { scanProject, detectTools, categorize } = require('./scanner');
+const { detectInstalled, inspectPath, sortItems, KNOWN_NAMES, KNOWN_CATEGORIES } = require('./installed');
+
+// Detected tools plus the ones the user added by hand. A manual entry wins
+// over a detected one with the same name and version.
+function installedView() {
+  const c = store.config;
+  const manual = c.installedManual.map((m) => ({ ...m, manual: true, source: 'Added manually', sources: ['Added manually'] }));
+  const key = (i) => `${i.name}|${i.version}`.toLowerCase();
+  const manualKeys = new Set(manual.map(key));
+  const detected = ((c.installed && c.installed.items) || []).filter((i) => !manualKeys.has(key(i)));
+  return {
+    at: c.installed ? c.installed.at : null,
+    items: sortItems([...manual, ...detected]),
+    searchDirs: c.installedSearchDirs,
+    knownNames: KNOWN_NAMES,
+    knownCategories: KNOWN_CATEGORIES,
+  };
+}
+const installer = require('./installer');
+
+// Thumbnails and media previews are served through a private scheme that only
+// exposes files inside registered project folders.
+protocol.registerSchemesAsPrivileged([
+  { scheme: 'vgasset', privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true } },
+]);
+const PREVIEW_EXTS = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp', '.svg', '.ico', '.avif', '.wav', '.mp3', '.ogg', '.flac', '.m4a', '.opus', '.mp4', '.webm', '.ogv', '.mov']);
+
+let store;
+let win;
+const watchers = new Map();
+const scanCache = new Map(); // projectId -> last scan result
+
+function resolveInside(root, rel) {
+  const full = path.resolve(root, String(rel));
+  const base = path.resolve(root);
+  if (full !== base && !full.toLowerCase().startsWith(base.toLowerCase() + path.sep)) throw new Error('Path is outside the project.');
+  return full;
+}
+
+function registerAssetProtocol() {
+  protocol.handle('vgasset', async (request) => {
+    try {
+      const url = new URL(request.url);
+      const [id, ...segs] = url.pathname.split('/').filter(Boolean).map(decodeURIComponent);
+      const full = resolveInside(store.rootOf(id), segs.join('/'));
+      if (!PREVIEW_EXTS.has(path.extname(full).toLowerCase())) return new Response('Unsupported', { status: 415 });
+      return net.fetch(pathToFileURL(full).toString(), { headers: request.headers });
+    } catch {
+      return new Response('Not found', { status: 404 });
+    }
+  });
+}
+
+function watchProject(id) {
+  if (watchers.has(id)) return;
+  let root;
+  try {
+    root = store.rootOf(id);
+  } catch {
+    return;
+  }
+  let timer = null;
+  try {
+    const w = fs.watch(root, { recursive: true }, (_evt, file) => {
+      if (file && String(file).replace(/\\/g, '/').startsWith(META_DIR + '/')) return;
+      clearTimeout(timer);
+      timer = setTimeout(() => win && !win.isDestroyed() && win.webContents.send('project-changed', id), 800);
+    });
+    w.on('error', () => unwatch(id));
+    watchers.set(id, w);
+  } catch {
+    /* watching is best-effort */
+  }
+}
+function unwatch(id) {
+  const w = watchers.get(id);
+  if (w) w.close();
+  watchers.delete(id);
+}
+
+async function doScan(id) {
+  const meta = await store.getProject(id);
+  const root = store.rootOf(id);
+  const result = await scanProject(root);
+  const present = new Set(result.files.map((f) => f.rel));
+  const missing = Object.keys(meta.assets)
+    .filter((rel) => !present.has(rel))
+    .map((rel) => {
+      const ext = path.extname(rel).toLowerCase();
+      return { rel, name: path.posix.basename(rel), ext, category: categorize(ext) };
+    });
+  // Only report missing files when we actually saw the whole tree.
+  const out = { ...result, missing: result.truncated ? [] : missing };
+  scanCache.set(id, out);
+  await store.recordScan(id, result.files.length);
+  watchProject(id);
+  return out;
+}
+
+const handlers = {
+  'projects:list': () => store.listProjects(),
+  'projects:get': (id) => store.getProject(id),
+  'projects:add': (info) => store.addProject(info),
+  'projects:update': (id, patch) => store.updateProjectInfo(id, patch),
+  'projects:remove': (id) => {
+    unwatch(id);
+    scanCache.delete(id);
+    return store.removeProject(id);
+  },
+  'projects:root': (id) => store.rootOf(id),
+  'assets:scan': (id) => doScan(id),
+  'assets:update': (id, rels, patch) => store.updateAssets(id, rels, patch || {}),
+  'assets:forget': (id, rels) => store.forgetAssets(id, rels),
+  'assets:relink': (id, from, to) => store.relinkAsset(id, from, to),
+  'external:upsert': (id, item) => store.upsertExternal(id, item || {}),
+  'external:remove': (id, extId) => store.removeExternal(id, extId),
+  'tools:upsert': (id, tools) => store.upsertTools(id, Array.isArray(tools) ? tools : [tools]),
+  'tools:remove': (id, toolId) => store.removeTool(id, toolId),
+  'tools:library': () => store.config.toolLibrary,
+  'tools:detect': async (id) => {
+    const scan = scanCache.get(id) || (await doScan(id));
+    const meta = await store.getProject(id);
+    const known = new Set(meta.tools.map((t) => t.name.toLowerCase()));
+    const found = await detectTools(store.rootOf(id), scan.files);
+    return found.map((t) => ({ ...t, alreadyTracked: known.has(t.name.toLowerCase()) }));
+  },
+  'shell:open': async (id, rel) => {
+    const err = await shell.openPath(resolveInside(store.rootOf(id), rel));
+    if (err) throw new Error(err);
+  },
+  'shell:reveal': (id, rel) => shell.showItemInFolder(resolveInside(store.rootOf(id), rel || '.')),
+  'shell:url': (url) => {
+    const u = new URL(String(url));
+    if (!['http:', 'https:'].includes(u.protocol)) throw new Error('Only web links can be opened.');
+    return shell.openExternal(u.toString());
+  },
+  'dialog:folder': async () => {
+    const r = await dialog.showOpenDialog(win, { properties: ['openDirectory'] });
+    return r.canceled ? null : r.filePaths[0];
+  },
+  'export:save': async (defaultName, content) => {
+    const ext = path.extname(defaultName).slice(1) || 'txt';
+    const r = await dialog.showSaveDialog(win, { defaultPath: defaultName, filters: [{ name: ext.toUpperCase(), extensions: [ext] }] });
+    if (r.canceled || !r.filePath) return null;
+    await fsp.writeFile(r.filePath, String(content), 'utf8');
+    return r.filePath;
+  },
+  'clipboard:write': (text) => clipboard.writeText(String(text)),
+  'installed:get': () => installedView(),
+  'installed:scan': async () => {
+    store.config.installed = { at: new Date().toISOString(), items: await detectInstalled({ extraRoots: store.config.installedSearchDirs }) };
+    await store.saveConfig();
+    return installedView();
+  },
+  // Only locations listed on the page can be opened.
+  'installed:reveal': (p) => {
+    const item = installedView().items.find((i) => (i.exe && i.exe === p) || (i.path && i.path === p));
+    if (!item) throw new Error('Unknown location.');
+    if (!fs.existsSync(p)) throw new Error('That location no longer exists.');
+    if (item.exe === p) return shell.showItemInFolder(p);
+    return shell.openPath(p);
+  },
+  'installed:pick': async (kind) => {
+    const r = await dialog.showOpenDialog(win, kind === 'folder'
+      ? { title: 'Choose the tool\'s folder', properties: ['openDirectory'] }
+      : { title: 'Choose the tool\'s program', properties: ['openFile'], filters: [{ name: 'Programs', extensions: ['exe'] }, { name: 'All files', extensions: ['*'] }] });
+    return r.canceled ? null : r.filePaths[0];
+  },
+  'installed:inspect': (p) => inspectPath(p),
+  'installed:saveManual': async (entry) => {
+    const s = (v, n = 300) => (v == null ? '' : String(v).slice(0, n).trim());
+    const clean = { name: s(entry.name), category: s(entry.category, 50) || 'Other', version: s(entry.version, 60), path: s(entry.path, 1000), exe: s(entry.exe, 1000), notes: s(entry.notes, 1000) };
+    if (!clean.name) throw new Error('Give the tool a name.');
+    for (const k of ['path', 'exe']) if (clean[k] && !path.isAbsolute(clean[k])) throw new Error('Use a full path, e.g. D:\\Engines\\Godot.');
+    const list = store.config.installedManual;
+    const i = list.findIndex((m) => m.id === entry.id);
+    if (i >= 0) list[i] = { ...list[i], ...clean };
+    else list.push({ id: require('node:crypto').randomUUID(), addedAt: new Date().toISOString(), ...clean });
+    await store.saveConfig();
+    return installedView();
+  },
+  'installed:removeManual': async (id) => {
+    store.config.installedManual = store.config.installedManual.filter((m) => m.id !== id);
+    await store.saveConfig();
+    return installedView();
+  },
+  'installed:addSearchDir': async (dir) => {
+    dir = path.resolve(String(dir));
+    if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) throw new Error('Choose an existing folder.');
+    const dirs = store.config.installedSearchDirs;
+    if (!dirs.some((d) => d.toLowerCase() === dir.toLowerCase())) dirs.push(dir);
+    await store.saveConfig();
+    return installedView();
+  },
+  'installed:removeSearchDir': async (dir) => {
+    store.config.installedSearchDirs = store.config.installedSearchDirs.filter((d) => d !== dir);
+    await store.saveConfig();
+    return installedView();
+  },
+  'app:info': () => ({ version: app.getVersion(), portable: installer.isPortableBuild(), installed: installer.isInstalledCopy(), installDir: installer.installDir() }),
+};
+
+for (const [channel, fn] of Object.entries(handlers)) {
+  ipcMain.handle(channel, async (_e, ...args) => {
+    try {
+      return { ok: true, value: await fn(...args) };
+    } catch (e) {
+      return { ok: false, error: e && e.message ? e.message : String(e) };
+    }
+  });
+}
+
+function createWindow() {
+  win = new BrowserWindow({
+    width: 1440,
+    height: 900,
+    minWidth: 1000,
+    minHeight: 640,
+    backgroundColor: '#14161a',
+    title: 'VG Builder',
+    show: false,
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  });
+  win.once('ready-to-show', () => win.show());
+  // Dev self-check: VGB_SNAPSHOT=out.png captures the window and quits;
+  // renderer errors are echoed to stdout.
+  win.webContents.on('console-message', (e) => {
+    if (e.level === 'error' || e.level === 'warning') console.log(`[renderer ${e.level}] ${e.message}`);
+  });
+  if (process.env.VGB_SNAPSHOT) {
+    win.webContents.once('did-finish-load', () => {
+      setTimeout(async () => {
+        if (process.env.VGB_SNAPSHOT_JS) await win.webContents.executeJavaScript(process.env.VGB_SNAPSHOT_JS).catch((e) => console.log('[snapshot js]', e.message));
+        setTimeout(async () => {
+          const img = await win.webContents.capturePage();
+          fs.writeFileSync(process.env.VGB_SNAPSHOT, img.toPNG());
+          app.quit();
+        }, 1500);
+      }, 2500);
+    });
+  }
+  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  win.webContents.on('will-navigate', (e) => e.preventDefault());
+  win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
+}
+
+if (process.env.VGB_USER_DATA) app.setPath('userData', path.resolve(process.env.VGB_USER_DATA));
+if (process.platform === 'win32') app.setAppUserModelId(installer.AUMID);
+
+app.on('window-all-closed', () => {
+  for (const id of [...watchers.keys()]) unwatch(id);
+  app.quit();
+});
+
+app.whenReady().then(async () => {
+  // Install / update / uninstall prompts come before the single-instance check,
+  // so running a newer build offers an update even while the old one is open.
+  if (!(await installer.handleStartup())) return app.quit();
+  if (!app.requestSingleInstanceLock()) return app.quit();
+  app.on('second-instance', () => {
+    if (win) {
+      if (win.isMinimized()) win.restore();
+      win.focus();
+    }
+  });
+  store = new Store(app.getPath('userData'));
+  await store.init();
+  registerAssetProtocol();
+  if (!process.argv.includes('--devtools')) Menu.setApplicationMenu(null);
+  createWindow();
+});

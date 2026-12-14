@@ -1,0 +1,56 @@
+'use strict';
+const { contextBridge, ipcRenderer } = require('electron');
+
+async function call(channel, ...args) {
+  const r = await ipcRenderer.invoke(channel, ...args);
+  if (!r.ok) throw new Error(r.error);
+  return r.value;
+}
+
+contextBridge.exposeInMainWorld('vg', {
+  projects: {
+    list: () => call('projects:list'),
+    get: (id) => call('projects:get', id),
+    add: (info) => call('projects:add', info),
+    update: (id, patch) => call('projects:update', id, patch),
+    remove: (id) => call('projects:remove', id),
+    root: (id) => call('projects:root', id),
+  },
+  assets: {
+    scan: (id) => call('assets:scan', id),
+    update: (id, rels, patch) => call('assets:update', id, rels, patch),
+    forget: (id, rels) => call('assets:forget', id, rels),
+    relink: (id, from, to) => call('assets:relink', id, from, to),
+  },
+  external: {
+    upsert: (id, item) => call('external:upsert', id, item),
+    remove: (id, extId) => call('external:remove', id, extId),
+  },
+  tools: {
+    upsert: (id, tools) => call('tools:upsert', id, tools),
+    remove: (id, toolId) => call('tools:remove', id, toolId),
+    library: () => call('tools:library'),
+    detect: (id) => call('tools:detect', id),
+  },
+  shell: {
+    open: (id, rel) => call('shell:open', id, rel),
+    reveal: (id, rel) => call('shell:reveal', id, rel),
+    url: (url) => call('shell:url', url),
+  },
+  installed: {
+    get: () => call('installed:get'),
+    scan: () => call('installed:scan'),
+    reveal: (p) => call('installed:reveal', p),
+    pick: (kind) => call('installed:pick', kind),
+    inspect: (p) => call('installed:inspect', p),
+    saveManual: (entry) => call('installed:saveManual', entry),
+    removeManual: (id) => call('installed:removeManual', id),
+    addSearchDir: (dir) => call('installed:addSearchDir', dir),
+    removeSearchDir: (dir) => call('installed:removeSearchDir', dir),
+  },
+  appInfo: () => call('app:info'),
+  pickFolder: () => call('dialog:folder'),
+  saveFile: (name, content) => call('export:save', name, content),
+  copy: (text) => call('clipboard:write', text),
+  onProjectChanged: (cb) => ipcRenderer.on('project-changed', (_e, id) => cb(id)),
+});

@@ -1,0 +1,55 @@
+# VG Builder
+
+A Windows desktop app that tracks the **assets** and the **tools** used in your video game projects.
+
+## Features
+
+- **Projects**: point the app at a game project folder. Files are indexed in place and never moved, modified or uploaded.
+- **Asset browser**: grid and list views, image thumbnails, audio and video previews, search, and filters (type, status, source, tag, issues). Ctrl/Shift-click selects several items for batch edits.
+- **Asset metadata**:
+  - status (WIP, review, approved, final, placeholder, deprecated) and tags
+  - source (original, purchased, free, licensed, commissioned, AI-generated), author, license and source URL, plus an attribution flag
+  - "made with" links to the project's tools, and notes
+- **External assets**: track things that aren't files in the folder, such as marketplace packs or separately licensed music.
+- **Tool tracker**: name, category, version, license, cost, what it was used for, and how many assets were made with it. A shared tool library autocompletes across projects.
+- **Tool detection**:
+  - engines and versions: Unreal (`.uproject`), Unity (`ProjectVersion.txt` and package manifest), Godot (`project.godot` and addons), GameMaker, Defold, Bevy, LÖVE
+  - DCC, art and audio apps, from file types (`.blend`, `.psd`, `.spp`, `.kra`, `.aseprite`, `.flp`, …)
+  - Unreal plugins, npm libraries, Git, Git LFS, Perforce and Plastic SCM
+- **Health checks**: flags missing files (renamed or moved files can be relinked), third-party assets with no license, and tools with no license.
+- **Credits and licenses export**: Markdown credits, plus CSV files for assets and tools.
+- **Installed engines and tools on this PC** (sidebar, under "This PC"): finds the following.
+  - Unreal Engine: Epic Games Launcher installs and source builds, with the exact version read from `Build.version`
+  - Unity editors: from Unity Hub and installed programs
+  - Godot: portable exes in common folders and editor settings, plus Steam and Scoop installs
+  - GameMaker and other engines, plus DCC, art, audio, IDE and VCS apps from installed programs and Steam libraries
+
+  Each tool in a project's Tools tab shows whether that exact version is installed on this PC, and the Overview flags a project engine version the PC doesn't have.
+- **Live updates**: the project folder is watched and rescanned when files change.
+
+## Where data lives
+
+- `<project>/.vgbuilder/project.json` holds the notes, tags, licenses, tools and activity for that project. Commit it to share them with your team. Adding the same folder on another PC picks it up again.
+- `%APPDATA%/VG Builder/config.json` holds the list of projects and the shared tool library.
+
+## Install on another PC (e.g. a laptop)
+
+1. On this PC, run `npm run package`. It writes `dist/VG-Builder-<version>-win-x64.zip`. For an ARM laptop (Snapdragon), run `npm run package:arm64` instead.
+2. Copy the zip to the laptop. On the laptop, right-click it, choose **Extract All**, and open the extracted folder.
+3. Double-click **VG Builder.exe** and choose **Install**. It installs per-user to `%LOCALAPPDATA%\Programs\VG Builder` and adds Start menu and desktop shortcuts and an entry in Settings > Apps. No admin rights are needed.
+4. To update later, do the same with a newer zip and choose **Update**. To uninstall, use Settings > Apps > VG Builder.
+
+**Why it's built this way:** `VG Builder.exe` is the official Electron executable, renamed but byte-for-byte unchanged (the package script verifies the hash). Windows Smart App Control trusts that file by reputation. Installers that edit the exe (such as electron-builder's NSIS) produce an unknown, unsigned file, which Smart App Control blocks. The trade-off is that the exe shows Electron's icon and file details. Code-signing would remove that limit.
+
+Command line: `"VG Builder.exe" --install --silent` and `--uninstall --silent`.
+
+## Develop
+
+```powershell
+npm install
+npm start          # run from source
+npm test           # store/scanner + installed-software detection tests
+npm run package    # installable zip into dist/
+```
+
+To take a self-check screenshot, set `VGB_USER_DATA` (an isolated data folder) and `VGB_SNAPSHOT` (an output `.png`) before starting the app.

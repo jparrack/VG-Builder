@@ -1,0 +1,1107 @@
+'use strict';
+/* global window, document */
+const api = window.vg;
+
+// ------------------------------------------------------------------ constants
+const CATEGORIES = {
+  model: { label: '3D Models', badge: '3D', color: '#7c6cff' },
+  texture: { label: 'Images & Textures', badge: 'IMG', color: '#3fa7d6' },
+  material: { label: 'Materials', badge: 'MAT', color: '#c86fd6' },
+  audio: { label: 'Audio', badge: 'SFX', color: '#e6a23c' },
+  video: { label: 'Video', badge: 'VID', color: '#e5534b' },
+  animation: { label: 'Animation', badge: 'ANI', color: '#f07fa0' },
+  level: { label: 'Levels & Scenes', badge: 'LVL', color: '#3fbf7f' },
+  engine: { label: 'Engine assets', badge: 'ENG', color: '#5bc0be' },
+  code: { label: 'Code & Config', badge: 'SRC', color: '#9aa5b1' },
+  font: { label: 'Fonts', badge: 'FNT', color: '#d6c26f' },
+  doc: { label: 'Documents', badge: 'DOC', color: '#8d949e' },
+  other: { label: 'Other', badge: '?', color: '#6b7280' },
+};
+const STATUSES = {
+  '': { label: 'No status', color: '#4b5563' },
+  wip: { label: 'Work in progress', color: '#e6a23c' },
+  review: { label: 'Needs review', color: '#4f9dff' },
+  approved: { label: 'Approved', color: '#3fbf7f' },
+  final: { label: 'Final', color: '#2dd4bf' },
+  placeholder: { label: 'Placeholder', color: '#a78bfa' },
+  deprecated: { label: 'Deprecated', color: '#e5534b' },
+};
+const ORIGINS = {
+  '': 'Unspecified',
+  original: 'Original (made by us)',
+  purchased: 'Purchased / marketplace',
+  free: 'Free / open license',
+  licensed: 'Licensed / contracted',
+  commissioned: 'Commissioned',
+  generated: 'AI / procedurally generated',
+};
+const THIRD_PARTY = new Set(['purchased', 'free', 'licensed', 'commissioned', 'generated']);
+const TOOL_CATEGORIES = ['Engine', '3D / DCC', 'Texturing', '2D / Art', 'Animation', 'Audio', 'Audio middleware', 'Level design', 'IDE', 'Language', 'Version control', 'Plugin', 'Library', 'Service', 'Other'];
+const LICENSE_SUGGESTIONS = ['Commercial', 'Subscription', 'Free', 'Open source (MIT)', 'Open source (GPL)', 'Open source (Apache 2.0)', 'CC0', 'CC BY 4.0', 'CC BY-SA 4.0', 'Royalty-free', 'Marketplace standard license', 'Personal / educational'];
+const ENGINES = ['', 'Unreal Engine', 'Unity', 'Godot', 'GameMaker', 'Defold', 'Bevy', 'LÖVE', 'Custom engine', 'Other'];
+const IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp', '.svg', '.ico', '.avif']);
+const AUDIO_EXTS = new Set(['.wav', '.mp3', '.ogg', '.flac', '.m4a', '.opus']);
+const VIDEO_EXTS = new Set(['.mp4', '.webm', '.ogv', '.mov']);
+const PAGE = 300;
+
+// ---------------------------------------------------------------------- state
+const state = {
+  projects: [],
+  pid: null,
+  meta: null,
+  scan: null,
+  scanning: false,
+  view: 'overview',
+  filters: { q: '', cat: '', status: '', origin: '', tag: '', only: '' },
+  layout: 'grid',
+  limit: PAGE,
+  selected: new Set(),
+  anchor: null,
+  toolSel: null,
+  library: [],
+  page: 'project', // 'project' | 'installed'
+  installed: null, // { at, items } cached scan of this PC
+  installedScanning: false,
+  installedQ: '',
+  appInfo: null,
+};
+
+// -------------------------------------------------------------------- helpers
+function h(tag, attrs, ...children) {
+  const el = document.createElement(tag);
+  let value;
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v == null || v === false) continue;
+    if (k === 'class') el.className = v;
+    else if (k === 'style') el.style.cssText = v;
+    else if (k.startsWith('on') && typeof v === 'function') el.addEventListener(k.slice(2).toLowerCase(), v);
+    else if (k === 'value') value = v;
+    else if (k === 'checked') el.checked = !!v;
+    else el.setAttribute(k, v === true ? '' : v);
+  }
+  for (const c of children.flat(Infinity)) {
+    if (c == null || c === false) continue;
+    el.append(c instanceof Node ? c : document.createTextNode(String(c)));
+  }
+  if (value !== undefined) el.value = value;
+  return el;
+}
+const $ = (s, el = document) => el.querySelector(s);
+const fmtSize = (n) => (n == null ? '' : n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(1)} KB` : n < 1073741824 ? `${(n / 1048576).toFixed(1)} MB` : `${(n / 1073741824).toFixed(2)} GB`);
+const fmtDate = (t) => (t ? new Date(t).toLocaleString() : '');
+const assetUrl = (rel) => `vgasset://p/${encodeURIComponent(state.pid)}/${rel.split('/').map(encodeURIComponent).join('/')}`;
+const projectColor = (id) => `hsl(${[...id].reduce((a, c) => a + c.charCodeAt(0), 0) % 360} 60% 55%)`;
+
+function toast(msg, isError) {
+  const t = h('div', { class: 'toast' + (isError ? ' error' : '') }, msg);
+  $('#toasts').append(t);
+  setTimeout(() => t.remove(), isError ? 6000 : 2500);
+}
+async function guard(fn) {
+  try {
+    return await fn();
+  } catch (e) {
+    toast(e.message || String(e), true);
+    return undefined;
+  }
+}
+
+function modal({ title, body, actions, wide }) {
+  return new Promise((resolve) => {
+    const root = $('#modal-root');
+    const close = (v) => {
+      backdrop.remove();
+      document.removeEventListener('keydown', onKey);
+      resolve(v);
+    };
+    const onKey = (e) => {
+      if (e.key === 'Escape') close(null);
+    };
+    const footer = h('footer', null, (actions || [{ label: 'Close', value: null }]).map((a) =>
+      h('button', { class: 'btn' + (a.primary ? ' primary' : '') + (a.danger ? ' danger' : ''), onclick: async () => {
+        if (a.onClick) {
+          const r = await a.onClick();
+          if (r === false) return;
+          close(r === undefined ? a.value : r);
+        } else close(a.value);
+      } }, a.label)));
+    const backdrop = h('div', { class: 'modal-backdrop', onmousedown: (e) => e.target === backdrop && close(null) },
+      h('div', { class: 'modal' + (wide ? ' wide' : '') }, h('header', null, title), h('div', { class: 'body' }, body), footer));
+    root.append(backdrop);
+    document.addEventListener('keydown', onKey);
+    const first = backdrop.querySelector('input, select, textarea');
+    if (first) first.focus();
+  });
+}
+const confirmBox = (title, text, label = 'Confirm') =>
+  modal({ title, body: h('p', null, text), actions: [{ label: 'Cancel', value: false }, { label, value: true, primary: true, danger: true }] });
+
+function field(label, input) {
+  if (input.dataset && !input.dataset.fk) input.dataset.fk = label;
+  return h('label', { class: 'field' }, h('span', null, label), input);
+}
+function select(options, value, attrs = {}) {
+  const entries = Array.isArray(options) ? options.map((o) => [o, o || '—']) : Object.entries(options).map(([k, v]) => [k, typeof v === 'string' ? v : v.label]);
+  return h('select', { ...attrs, value }, entries.map(([k, v]) => h('option', { value: k }, v)));
+}
+function datalist(id, values) {
+  return h('datalist', { id }, values.map((v) => h('option', { value: v })));
+}
+
+// ---------------------------------------------------------------- data access
+const itemMetaOf = (item) => (item.kind === 'external' ? item.ext_ : state.meta.assets[item.rel] || {});
+
+function buildItems() {
+  if (!state.meta) return [];
+  const items = [];
+  for (const f of (state.scan && state.scan.files) || []) items.push({ key: 'f:' + f.rel, kind: 'file', ...f });
+  for (const m of (state.scan && state.scan.missing) || []) items.push({ key: 'f:' + m.rel, kind: 'missing', ...m });
+  for (const x of state.meta.external) items.push({ key: 'x:' + x.id, kind: 'external', name: x.name, rel: '', ext: '', category: x.category || 'other', ext_: x });
+  return items;
+}
+
+function hasIssue(item) {
+  const m = itemMetaOf(item);
+  return item.kind === 'missing' || (THIRD_PARTY.has(m.origin) && !m.license) || (m.attribution && !m.author);
+}
+
+function filteredItems() {
+  const f = state.filters;
+  const q = f.q.trim().toLowerCase();
+  return buildItems().filter((it) => {
+    const m = itemMetaOf(it);
+    if (f.cat && it.category !== f.cat) return false;
+    if (f.status && (m.status || '') !== (f.status === '-' ? '' : f.status)) return false;
+    if (f.origin === 'thirdparty' ? !THIRD_PARTY.has(m.origin) : f.origin && (m.origin || '') !== (f.origin === '-' ? '' : f.origin)) return false;
+    if (f.tag && !(m.tags || []).includes(f.tag)) return false;
+    if (f.only === 'tracked' && !Object.keys(m).length) return false;
+    if (f.only === 'external' && it.kind !== 'external') return false;
+    if (f.only === 'missing' && it.kind !== 'missing') return false;
+    if (f.only === 'issues' && !hasIssue(it)) return false;
+    if (q) {
+      const hay = [it.name, it.rel, m.author, m.notes, m.license, ...(m.tags || [])].join(' ').toLowerCase();
+      if (!q.split(/\s+/).every((w) => hay.includes(w))) return false;
+    }
+    return true;
+  });
+}
+
+function allTags() {
+  const s = new Set();
+  for (const a of Object.values(state.meta.assets)) (a.tags || []).forEach((t) => s.add(t));
+  for (const x of state.meta.external) (x.tags || []).forEach((t) => s.add(t));
+  return [...s].sort((a, b) => a.localeCompare(b));
+}
+
+function toolUsage(toolId) {
+  let n = 0;
+  for (const a of Object.values(state.meta.assets)) if ((a.toolIds || []).includes(toolId)) n++;
+  for (const x of state.meta.external) if ((x.toolIds || []).includes(toolId)) n++;
+  return n;
+}
+
+async function refreshProjects() {
+  state.projects = await api.projects.list();
+}
+
+async function openProject(id) {
+  state.page = 'project';
+  state.pid = id;
+  state.meta = null;
+  state.scan = null;
+  state.selected.clear();
+  state.toolSel = null;
+  state.limit = PAGE;
+  state.filters = { q: '', cat: '', status: '', origin: '', tag: '', only: '' };
+  render();
+  const meta = await guard(() => api.projects.get(id));
+  if (!meta || state.pid !== id) return render();
+  state.meta = meta;
+  render();
+  await rescan();
+}
+
+async function rescan(quiet) {
+  if (!state.pid || state.scanning) return;
+  const id = state.pid;
+  state.scanning = true;
+  if (!quiet) render();
+  const scan = await guard(() => api.assets.scan(id));
+  state.scanning = false;
+  if (state.pid !== id) return;
+  if (scan) {
+    state.scan = scan;
+    state.meta = await api.projects.get(id);
+    if (scan.truncated) toast(`Only the first ${scan.limit} files were indexed.`, true);
+  }
+  // drop selections that vanished
+  const keys = new Set(buildItems().map((i) => i.key));
+  for (const k of [...state.selected]) if (!keys.has(k)) state.selected.delete(k);
+  render();
+}
+
+async function applyMeta(promise) {
+  const meta = await guard(() => promise);
+  if (meta) {
+    state.meta = meta;
+    render();
+  }
+  return meta;
+}
+
+function updateItems(items, patch) {
+  const files = items.filter((i) => i.kind !== 'external').map((i) => i.rel);
+  const ext = items.filter((i) => i.kind === 'external');
+  return applyMeta((async () => {
+    let meta;
+    if (files.length) meta = await api.assets.update(state.pid, files, patch);
+    for (const it of ext) {
+      const cur = it.ext_;
+      const next = { ...cur, ...patch };
+      if (patch.addTags) next.tags = [...new Set([...(cur.tags || []), ...patch.addTags])];
+      if (patch.removeTags) next.tags = (cur.tags || []).filter((t) => !patch.removeTags.includes(t));
+      if (patch.addToolIds) next.toolIds = [...new Set([...(cur.toolIds || []), ...patch.addToolIds])];
+      delete next.addTags; delete next.removeTags; delete next.addToolIds;
+      meta = await api.external.upsert(state.pid, next);
+    }
+    return meta;
+  })());
+}
+
+// --------------------------------------------------------------------- render
+function render() {
+  renderSidebar();
+  renderMain();
+  renderDetail();
+}
+
+function renderSidebar() {
+  const sb = $('#sidebar');
+  sb.replaceChildren(
+    h('div', { class: 'brand' }, h('div', { class: 'logo' }, 'VG'), 'VG Builder'),
+    h('div', { class: 'side-section' },
+      h('div', { class: 'side-title' }, 'Projects', h('button', { class: 'btn small icon', title: 'Add project', onclick: addProjectDialog }, '+'))),
+    h('div', { class: 'side-list side-section' },
+      state.projects.map((p) => h('button', {
+        class: 'nav-item' + (p.id === state.pid && state.page === 'project' ? ' active' : '') + (p.available ? '' : ' unavailable'),
+        title: p.available ? p.root : `${p.root}\n${p.error || 'Unavailable'}`,
+        onclick: () => openProject(p.id),
+      }, h('span', { class: 'proj-dot', style: `background:${projectColor(p.id)}` }), h('span', { class: 'ellipsis' }, p.name), p.engine ? h('span', { class: 'sub' }, p.engine.split(' ')[0]) : null)),
+      state.projects.length ? null : h('div', { class: 'muted', style: 'padding:6px 8px' }, 'No projects yet.')),
+    h('div', { class: 'side-section', style: 'border-top:1px solid var(--line)' },
+      h('div', { class: 'side-title' }, 'This PC'),
+      h('button', { class: 'nav-item' + (state.page === 'installed' ? ' active' : ''), onclick: () => { state.page = 'installed'; render(); } },
+        'Installed engines & tools',
+        h('span', { class: 'sub' }, state.installedScanning ? '…' : state.installed ? state.installed.items.length : ''))),
+    state.appInfo ? h('div', { class: 'muted', style: 'padding:8px 16px 12px;font-size:11px' },
+      `v${state.appInfo.version}` + (state.appInfo.installed ? ' · installed' : state.appInfo.portable ? ' · portable' : ' · dev')) : null,
+  );
+}
+
+// ------------------------------------------------------------ installed on PC
+const DETECTABLE = new Set(['Engine', '3D / DCC', 'Texturing', '2D / Art', 'Animation', 'Audio', 'Audio middleware', 'Level design', 'IDE', 'Version control']);
+
+function versionMatches(required, installed) {
+  if (!required) return true;
+  if (!installed) return false;
+  const r = required.toLowerCase();
+  const i = installed.toLowerCase();
+  return i === r || i.startsWith(r + '.') || i.startsWith(r + '-');
+}
+
+// Is a project's tool present on this PC? null = can't tell.
+function installStatus(tool) {
+  if (!state.installed || !DETECTABLE.has(tool.category)) return null;
+  const same = state.installed.items.filter((i) => i.name.toLowerCase() === tool.name.toLowerCase());
+  if (!same.length) return { ok: false, text: 'not found on this PC' };
+  if (!tool.version) return { ok: true, text: 'installed' };
+  if (same.some((i) => versionMatches(tool.version, i.version))) return { ok: true, text: `${tool.version} installed` };
+  const known = same.map((i) => i.version).filter(Boolean);
+  if (!known.length) return { ok: true, text: 'installed (version unknown)' };
+  return { ok: false, text: `${tool.version} not installed (have ${known.join(', ')})` };
+}
+
+async function scanInstalled() {
+  if (state.installedScanning) return;
+  state.installedScanning = true;
+  render();
+  const r = await guard(() => api.installed.scan());
+  state.installedScanning = false;
+  if (r) state.installed = r;
+  render();
+}
+
+function viewInstalledPage() {
+  const inst = state.installed;
+  const q = state.installedQ.trim().toLowerCase();
+  const items = inst ? inst.items.filter((i) => !q || [i.name, i.version, i.category, i.path, i.detail].join(' ').toLowerCase().includes(q)) : [];
+  const project = state.pid && state.meta;
+  const inProject = (i) => project && state.meta.tools.some((t) => t.name.toLowerCase() === i.name.toLowerCase() && (t.version || '') === (i.version || ''));
+  const addToProject = async (i) => {
+    const lib = state.library.find((x) => x.name.toLowerCase() === i.name.toLowerCase()) || {};
+    const meta = await applyMeta(api.tools.upsert(state.pid, [{ name: i.name, category: i.category, version: i.version, url: lib.url || '', license: lib.license || '', source: 'detected', notes: `Installed on this PC${i.path ? ' at ' + i.path : ''}` }]));
+    if (meta) {
+      state.library = await api.tools.library();
+      toast(`Added ${i.name} ${i.version} to ${state.meta.name}`);
+    }
+  };
+  const groups = {};
+  for (const i of items) (groups[i.category] = groups[i.category] || []).push(i);
+
+  const top = h('div', { class: 'topbar' },
+    h('h1', null, 'Installed engines & tools'),
+    h('span', { class: 'muted' }, inst ? `Scanned ${fmtDate(inst.at)}` : 'Not scanned yet'),
+    h('div', { class: 'spacer' }),
+    h('input', { type: 'search', id: 'inst-search', placeholder: 'Filter…', style: 'width:220px', value: state.installedQ, oninput: (e) => {
+      state.installedQ = e.target.value;
+      renderMain();
+      const s = $('#inst-search');
+      s.focus();
+      s.setSelectionRange(s.value.length, s.value.length);
+    } }),
+    h('button', { class: 'btn primary', disabled: state.installedScanning, onclick: scanInstalled }, state.installedScanning ? 'Scanning…' : 'Scan this PC'));
+  const content = h('div', { class: 'content' },
+    h('p', { class: 'muted', style: 'margin-top:0' },
+      'Looks in installed programs, the Epic Games Launcher, Unity Hub, Steam libraries and common folders for portable engines (e.g. Godot). Nothing is changed or uploaded.',
+      project ? ` "Add" puts a tool into ${state.meta.name}.` : ''),
+    !inst ? h('div', { class: 'empty' }, state.installedScanning ? 'Scanning this PC…' : h('button', { class: 'btn primary', onclick: scanInstalled }, 'Scan this PC'))
+      : !items.length ? h('div', { class: 'empty' }, q ? 'Nothing matches the filter.' : 'No game engines or known tools found.')
+      : Object.entries(groups).map(([cat, list]) => h('div', { class: 'panel' },
+        h('h3', null, `${cat} (${list.length})`),
+        h('table', { class: 'list' },
+          h('thead', null, h('tr', null, ['Name', 'Version', 'Found via', 'Location', ''].map((c) => h('th', null, c)))),
+          h('tbody', null, list.map((i) => h('tr', null,
+            h('td', null, h('strong', null, i.name), i.detail && i.detail !== i.name ? h('div', { class: 'muted', style: 'font-size:11px' }, i.detail) : null),
+            h('td', { class: 'mono' }, i.version || '—'),
+            h('td', { class: 'muted' }, (i.sources || [i.source]).join(', ')),
+            h('td', { class: 'muted ellipsis', style: 'max-width:340px', title: i.path || '' }, i.path || ''),
+            h('td', { style: 'text-align:right;white-space:nowrap' },
+              i.path ? h('button', { class: 'btn small', onclick: () => guard(() => api.installed.reveal(i.path)) }, 'Open folder') : null, ' ',
+              project ? (inProject(i) ? h('span', { class: 'pill ok' }, 'in project') : h('button', { class: 'btn small', onclick: () => addToProject(i) }, '+ Add')) : null))))))));
+  return [top, content];
+}
+
+const VIEWS = [['overview', 'Overview'], ['assets', 'Assets'], ['tools', 'Tools'], ['credits', 'Credits & Licenses'], ['activity', 'Activity'], ['settings', 'Settings']];
+
+function renderMain() {
+  const main = $('#main');
+  if (state.page === 'installed') {
+    main.dataset.view = 'installed';
+    main.replaceChildren(...viewInstalledPage());
+    return;
+  }
+  if (!state.pid) {
+    main.replaceChildren(welcome());
+    return;
+  }
+  const proj = state.projects.find((p) => p.id === state.pid);
+  if (!state.meta) {
+    main.replaceChildren(h('div', { class: 'empty' }, proj && !proj.available
+      ? [h('h2', null, 'Project folder unavailable'), h('p', null, proj.root), h('p', null, proj.error || ''), h('button', { class: 'btn danger', onclick: () => removeProject(proj.id) }, 'Remove from list')]
+      : 'Loading…'));
+    return;
+  }
+  const topbar = h('div', { class: 'topbar' },
+    h('h1', { title: state.meta.name }, state.meta.name),
+    state.meta.engine ? h('span', { class: 'pill' }, state.meta.engine) : null,
+    h('div', { class: 'spacer' }),
+    h('button', { class: 'btn', onclick: () => guard(() => api.shell.reveal(state.pid, '.')) }, 'Open folder'),
+    h('button', { class: 'btn', disabled: state.scanning, onclick: () => rescan() }, state.scanning ? 'Scanning…' : 'Rescan'));
+  const tabs = h('div', { class: 'tabs' }, VIEWS.map(([k, label]) =>
+    h('button', { class: 'tab' + (state.view === k ? ' active' : ''), onclick: () => { state.view = k; render(); } }, label)));
+  const content = h('div', { class: 'content' });
+  const view = { overview: viewOverview, assets: viewAssets, tools: viewTools, credits: viewCredits, activity: viewActivity, settings: viewSettings }[state.view];
+  content.append(...[].concat(view()));
+  const prevScroll = main.querySelector('.content') && state.view === main.dataset.view ? main.querySelector('.content').scrollTop : 0;
+  main.dataset.view = state.view;
+  main.replaceChildren(topbar, tabs, state.view === 'assets' ? assetToolbar() : '', content);
+  content.scrollTop = prevScroll;
+}
+
+function welcome() {
+  return h('div', { class: 'welcome' },
+    h('h1', null, 'Track every asset and tool in your game'),
+    h('p', { class: 'muted' }, 'Point VG Builder at a game project folder. It indexes your files without moving or uploading them, and keeps its notes in a small .vgbuilder folder inside the project.'),
+    h('ul', null,
+      h('li', null, 'Browse assets with previews, tags, status and notes'),
+      h('li', null, 'Record where each third-party asset came from and its license'),
+      h('li', null, 'Detect the engines, DCC apps, plugins and libraries the project uses'),
+      h('li', null, 'Link assets to the tools that made them'),
+      h('li', null, 'Export a credits / license list for your release')),
+    h('button', { class: 'btn primary', onclick: addProjectDialog }, 'Add a project folder'));
+}
+
+// ------------------------------------------------------------------- overview
+function viewOverview() {
+  const items = buildItems();
+  const files = items.filter((i) => i.kind === 'file');
+  const tracked = items.filter((i) => Object.keys(itemMetaOf(i)).length);
+  const third = items.filter((i) => THIRD_PARTY.has(itemMetaOf(i).origin));
+  const issues = items.filter(hasIssue);
+  const totalSize = files.reduce((a, f) => a + f.size, 0);
+  const goAssets = (filters) => {
+    state.view = 'assets';
+    Object.assign(state.filters, { q: '', cat: '', status: '', origin: '', tag: '', only: '' }, filters);
+    render();
+  };
+  const card = (num, lbl, onclick) => h('div', { class: 'card', style: onclick ? 'cursor:pointer' : '', onclick }, h('div', { class: 'num' }, num), h('div', { class: 'lbl' }, lbl));
+
+  const byCat = {};
+  for (const f of files) byCat[f.category] = (byCat[f.category] || 0) + 1;
+  const catMax = Math.max(1, ...Object.values(byCat));
+  const byStatus = {};
+  for (const i of tracked) {
+    const s = itemMetaOf(i).status || '';
+    byStatus[s] = (byStatus[s] || 0) + 1;
+  }
+  const stMax = Math.max(1, ...Object.values(byStatus));
+  const toolIssues = state.meta.tools.filter((t) => !t.license);
+  const missingEngines = state.meta.tools.filter((t) => t.category === 'Engine' && installStatus(t) && !installStatus(t).ok);
+
+  return [
+    state.meta.description ? h('p', { class: 'muted', style: 'margin-top:0' }, state.meta.description) : null,
+    h('div', { class: 'cards' },
+      card(files.length.toLocaleString(), `Files · ${fmtSize(totalSize)}`, () => goAssets({})),
+      card(tracked.length.toLocaleString(), 'Assets with metadata', () => goAssets({ only: 'tracked' })),
+      card(third.length.toLocaleString(), 'Third-party assets', () => goAssets({ origin: 'thirdparty' })),
+      card(state.meta.tools.length, 'Tools tracked', () => { state.view = 'tools'; render(); }),
+      card(issues.length + toolIssues.length + missingEngines.length, 'Issues to resolve', () => goAssets({ only: 'issues' }))),
+    h('div', { class: 'two-col' },
+      h('div', null,
+        h('div', { class: 'panel' }, h('h3', null, 'Files by type'),
+          Object.entries(byCat).sort((a, b) => b[1] - a[1]).map(([c, n]) =>
+            h('div', { class: 'bar-row', style: 'cursor:pointer', onclick: () => goAssets({ cat: c }) },
+              h('span', null, CATEGORIES[c].label), h('div', { class: 'bar' }, h('div', { style: `width:${(n / catMax) * 100}%;background:${CATEGORIES[c].color}` })), h('span', { class: 'muted' }, n))),
+          files.length ? null : h('div', { class: 'muted' }, state.scanning ? 'Scanning…' : 'No files found.')),
+        h('div', { class: 'panel' }, h('h3', null, 'Status of tracked assets'),
+          Object.entries(byStatus).sort((a, b) => b[1] - a[1]).map(([s, n]) =>
+            h('div', { class: 'bar-row', style: 'cursor:pointer', onclick: () => goAssets({ status: s || '-' }) },
+              h('span', null, STATUSES[s] ? STATUSES[s].label : s), h('div', { class: 'bar' }, h('div', { style: `width:${(n / stMax) * 100}%;background:${(STATUSES[s] || STATUSES['']).color}` })), h('span', { class: 'muted' }, n))),
+          tracked.length ? null : h('div', { class: 'muted' }, 'Select assets in the Assets tab to set their status, tags and source.'))),
+      h('div', null,
+        h('div', { class: 'panel' }, h('h3', null, 'Issues'),
+          issues.slice(0, 12).map((i) => {
+            const m = itemMetaOf(i);
+            const why = i.kind === 'missing' ? 'File missing' : THIRD_PARTY.has(m.origin) && !m.license ? 'Third-party, no license recorded' : 'Attribution required, no author';
+            return h('div', { class: 'issue', onclick: () => { goAssets({ only: 'issues' }); select1(i.key); } },
+              h('span', { class: 'pill ' + (i.kind === 'missing' ? 'bad' : 'warn') }, why), h('span', { class: 'ellipsis' }, i.rel || i.name));
+          }),
+          missingEngines.map((t) => h('div', { class: 'issue', onclick: () => { state.page = 'installed'; render(); } },
+            h('span', { class: 'pill warn' }, 'Engine not on this PC'), h('span', null, `${t.name} ${installStatus(t).text}`))),
+          toolIssues.slice(0, 6).map((t) => h('div', { class: 'issue', onclick: () => { state.view = 'tools'; state.toolSel = t.id; render(); } },
+            h('span', { class: 'pill warn' }, 'Tool has no license recorded'), h('span', null, t.name))),
+          issues.length > 12 ? h('div', { class: 'muted', style: 'padding-top:6px' }, `+${issues.length - 12} more`) : null,
+          issues.length + toolIssues.length + missingEngines.length ? null : h('div', { class: 'muted' }, 'Nothing to fix.')),
+        h('div', { class: 'panel' }, h('h3', null, 'Recent activity'),
+          state.meta.activity.slice(0, 8).map((a) => h('div', { class: 'activity-item' }, h('time', null, fmtDate(a.at)), h('span', null, a.text)))))),
+  ];
+}
+
+// --------------------------------------------------------------------- assets
+function assetToolbar() {
+  const f = state.filters;
+  const set = (k) => (e) => {
+    f[k] = e.target.value;
+    state.limit = PAGE;
+    renderMain();
+  };
+  const search = h('input', { type: 'search', id: 'search', placeholder: 'Search name, path, tag, author…', value: f.q, oninput: (e) => {
+    f.q = e.target.value;
+    state.limit = PAGE;
+    clearTimeout(assetToolbar.t);
+    assetToolbar.t = setTimeout(() => {
+      renderMain();
+      const s = $('#search');
+      s.focus();
+      s.setSelectionRange(s.value.length, s.value.length);
+    }, 150);
+  } });
+  return h('div', { class: 'topbar toolbar' },
+    search,
+    select({ '': 'All types', ...Object.fromEntries(Object.entries(CATEGORIES).map(([k, v]) => [k, v.label])) }, f.cat, { onchange: set('cat') }),
+    select({ '': 'Any status', '-': 'No status', ...Object.fromEntries(Object.entries(STATUSES).filter(([k]) => k).map(([k, v]) => [k, v.label])) }, f.status, { onchange: set('status') }),
+    select({ '': 'Any source', thirdparty: 'All third-party', '-': 'Unspecified', ...Object.fromEntries(Object.entries(ORIGINS).filter(([k]) => k)) }, f.origin, { onchange: set('origin') }),
+    select({ '': 'Any tag', ...Object.fromEntries(allTags().map((t) => [t, '#' + t])) }, f.tag, { onchange: set('tag') }),
+    select({ '': 'All items', tracked: 'With metadata', external: 'External only', missing: 'Missing files', issues: 'Has issues' }, f.only, { onchange: set('only') }),
+    h('div', { class: 'spacer' }),
+    h('button', { class: 'btn', title: 'Toggle grid / list', onclick: () => { state.layout = state.layout === 'grid' ? 'list' : 'grid'; renderMain(); } }, state.layout === 'grid' ? 'List view' : 'Grid view'),
+    h('button', { class: 'btn primary', onclick: () => externalDialog() }, '+ External asset'));
+}
+
+function thumbFor(item, big) {
+  const cat = CATEGORIES[item.category] || CATEGORIES.other;
+  if (item.kind === 'file' && IMAGE_EXTS.has(item.ext)) {
+    return h('img', { src: assetUrl(item.rel), loading: 'lazy', alt: '', draggable: 'false', onerror: (e) => e.target.replaceWith(badge(cat, item)) });
+  }
+  if (big && item.kind === 'file' && AUDIO_EXTS.has(item.ext)) return h('audio', { controls: true, preload: 'none', src: assetUrl(item.rel) });
+  if (big && item.kind === 'file' && VIDEO_EXTS.has(item.ext)) return h('video', { controls: true, preload: 'metadata', src: assetUrl(item.rel) });
+  return badge(cat, item);
+}
+function badge(cat, item) {
+  return h('div', { class: 'type-badge', style: `background:${cat.color}22;color:${cat.color}` }, item.ext ? item.ext.slice(1).toUpperCase().slice(0, 6) : cat.badge);
+}
+
+function onItemClick(e, items, item) {
+  if (e.shiftKey && state.anchor) {
+    const a = items.findIndex((i) => i.key === state.anchor);
+    const b = items.findIndex((i) => i.key === item.key);
+    if (a >= 0 && b >= 0) {
+      if (!e.ctrlKey) state.selected.clear();
+      for (let i = Math.min(a, b); i <= Math.max(a, b); i++) state.selected.add(items[i].key);
+    }
+  } else if (e.ctrlKey) {
+    state.selected.has(item.key) ? state.selected.delete(item.key) : state.selected.add(item.key);
+    state.anchor = item.key;
+  } else {
+    state.selected = new Set([item.key]);
+    state.anchor = item.key;
+  }
+  renderMain();
+  renderDetail();
+}
+function select1(key) {
+  state.selected = new Set([key]);
+  state.anchor = key;
+  render();
+}
+
+function viewAssets() {
+  const items = filteredItems();
+  if (!items.length) {
+    return h('div', { class: 'empty' }, state.scanning ? 'Scanning project…' : buildItems().length ? 'No assets match the filters.' : 'No files found in this project folder yet.');
+  }
+  const shown = items.slice(0, state.limit);
+  const flags = (it) => {
+    const m = itemMetaOf(it);
+    return [
+      it.kind === 'missing' ? h('span', { class: 'pill bad' }, 'missing') : null,
+      it.kind === 'external' ? h('span', { class: 'pill' }, 'external') : null,
+      THIRD_PARTY.has(m.origin) ? h('span', { class: 'pill ' + (m.license ? 'ok' : 'warn') }, m.license ? '3rd-party' : 'no license') : null,
+    ];
+  };
+  const statusDot = (m) => (m.status ? h('span', { class: 'status-dot', title: STATUSES[m.status] ? STATUSES[m.status].label : m.status, style: `background:${(STATUSES[m.status] || STATUSES['']).color}` }) : null);
+  let body;
+  if (state.layout === 'grid') {
+    body = h('div', { class: 'grid' }, shown.map((it) => {
+      const m = itemMetaOf(it);
+      return h('div', { class: 'tile' + (state.selected.has(it.key) ? ' selected' : ''), title: it.rel || it.name, onclick: (e) => onItemClick(e, items, it), ondblclick: () => it.kind === 'file' && guard(() => api.shell.open(state.pid, it.rel)) },
+        h('div', { class: 'thumb' }, thumbFor(it)),
+        h('div', { class: 'flags' }, flags(it)),
+        h('div', { class: 'label' }, h('div', { class: 'name' }, it.name),
+          h('div', { class: 'meta' }, statusDot(m), h('span', null, it.kind === 'file' ? fmtSize(it.size) : (CATEGORIES[it.category] || CATEGORIES.other).label), (m.tags || []).length ? h('span', { class: 'ellipsis' }, (m.tags || []).map((t) => '#' + t).join(' ')) : null)));
+    }));
+  } else {
+    body = h('table', { class: 'list' },
+      h('thead', null, h('tr', null, ['Name', 'Folder', 'Type', 'Status', 'Source', 'Tags', 'Size', 'Modified'].map((c) => h('th', null, c)))),
+      h('tbody', null, shown.map((it) => {
+        const m = itemMetaOf(it);
+        const dir = it.rel.includes('/') ? it.rel.slice(0, it.rel.lastIndexOf('/')) : '';
+        return h('tr', { class: 'clickable' + (state.selected.has(it.key) ? ' selected' : ''), onclick: (e) => onItemClick(e, items, it), ondblclick: () => it.kind === 'file' && guard(() => api.shell.open(state.pid, it.rel)) },
+          h('td', null, h('div', { class: 'row', style: 'gap:6px' }, statusDot(m), h('span', null, it.name), flags(it))),
+          h('td', { class: 'muted ellipsis', style: 'max-width:240px' }, dir),
+          h('td', null, (CATEGORIES[it.category] || CATEGORIES.other).label),
+          h('td', null, m.status ? (STATUSES[m.status] || { label: m.status }).label : ''),
+          h('td', null, m.origin ? ORIGINS[m.origin] : ''),
+          h('td', null, (m.tags || []).map((t) => h('span', { class: 'chip' }, t))),
+          h('td', { class: 'muted' }, it.kind === 'file' ? fmtSize(it.size) : ''),
+          h('td', { class: 'muted' }, it.kind === 'file' ? new Date(it.mtime).toLocaleDateString() : ''));
+      })));
+  }
+  return [
+    h('div', { class: 'muted', style: 'margin-bottom:10px' }, `${items.length.toLocaleString()} item(s)` + (state.selected.size ? ` · ${state.selected.size} selected (Ctrl/Shift-click to multi-select)` : '')),
+    body,
+    items.length > state.limit ? h('div', { style: 'text-align:center;margin:16px' }, h('button', { class: 'btn', onclick: () => { state.limit += PAGE * 2; renderMain(); } }, `Show more (${items.length - state.limit} remaining)`)) : null,
+  ];
+}
+
+// ----------------------------------------------------------------- detail pane
+function renderDetail() {
+  const pane = $('#detail');
+  const show = state.page === 'project' && state.pid && state.meta && ((state.view === 'assets' && state.selected.size) || (state.view === 'tools' && state.toolSel));
+  pane.hidden = !show;
+  if (!show) return pane.replaceChildren();
+  if (state.view === 'tools') return pane.replaceChildren(toolDetail());
+  const map = new Map(buildItems().map((i) => [i.key, i]));
+  const items = [...state.selected].map((k) => map.get(k)).filter(Boolean);
+  if (!items.length) {
+    pane.hidden = true;
+    return pane.replaceChildren();
+  }
+  // Keep focus and scroll across re-renders so Tab / Enter keep working.
+  const fk = pane.contains(document.activeElement) ? document.activeElement.dataset.fk : null;
+  const sameItem = pane.dataset.key === [...state.selected].join('|');
+  const scroll = pane.scrollTop;
+  pane.dataset.key = [...state.selected].join('|');
+  pane.replaceChildren(items.length === 1 ? singleDetail(items[0]) : batchDetail(items));
+  if (sameItem) {
+    pane.scrollTop = scroll;
+    const el = fk && pane.querySelector(`[data-fk="${CSS.escape(fk)}"]`);
+    if (el) el.focus();
+  }
+}
+
+function tagEditor(tags, onAdd, onRemove) {
+  const input = h('input', { type: 'text', 'data-fk': 'tag-input', placeholder: 'Add tag and press Enter', list: 'dl-tags', onkeydown: (e) => {
+    if (e.key === 'Enter' && e.target.value.trim()) {
+      onAdd(e.target.value.trim().replace(/^#/, ''));
+      e.target.value = '';
+    }
+  } });
+  return h('div', null,
+    h('div', null, tags.map((t) => h('span', { class: 'chip' }, '#' + t, onRemove ? h('button', { title: 'Remove', onclick: () => onRemove(t) }, '×') : null))),
+    input, datalist('dl-tags', allTags()));
+}
+
+function toolChecks(selectedIds, onToggle) {
+  if (!state.meta.tools.length) return h('div', { class: 'muted' }, 'No tools tracked yet. Add them in the Tools tab.');
+  return h('div', { class: 'tool-checks' }, state.meta.tools.slice().sort((a, b) => a.name.localeCompare(b.name)).map((t) =>
+    h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: selectedIds.includes(t.id), onchange: (e) => onToggle(t.id, e.target.checked) }), t.name, t.version ? h('span', { class: 'muted' }, t.version) : null)));
+}
+
+function singleDetail(item) {
+  const m = itemMetaOf(item);
+  const save = (patch) => updateItems([item], patch);
+  const txt = (key, label, opts = {}) => field(label, h(opts.area ? 'textarea' : 'input', { type: opts.type || 'text', value: m[key] || '', placeholder: opts.placeholder || '', onchange: (e) => save({ [key]: e.target.value }) }));
+  const cat = CATEGORIES[item.category] || CATEGORIES.other;
+  const isFile = item.kind === 'file';
+  return h('div', { class: 'detail' },
+    h('div', { class: 'detail-preview' }, thumbFor(item, true)),
+    h('h2', null, item.name),
+    item.rel ? h('div', { class: 'path' }, item.rel) : null,
+    h('div', { class: 'actions' },
+      isFile ? h('button', { class: 'btn small', onclick: () => guard(() => api.shell.open(state.pid, item.rel)) }, 'Open') : null,
+      isFile ? h('button', { class: 'btn small', onclick: () => guard(() => api.shell.reveal(state.pid, item.rel)) }, 'Show in Explorer') : null,
+      isFile ? h('button', { class: 'btn small', onclick: () => guard(() => api.copy(item.rel)).then(() => toast('Path copied')) }, 'Copy path') : null,
+      m.sourceUrl ? h('button', { class: 'btn small', onclick: () => guard(() => api.shell.url(m.sourceUrl)) }, 'Open source link') : null,
+      item.kind === 'external' ? h('button', { class: 'btn small', onclick: () => externalDialog(item.ext_) }, 'Rename / type') : null,
+      item.kind === 'external' ? h('button', { class: 'btn small danger', onclick: async () => {
+        if (await confirmBox('Remove external asset', `Remove "${item.name}" from this project?`, 'Remove')) {
+          state.selected.clear();
+          applyMeta(api.external.remove(state.pid, item.ext_.id));
+        }
+      } }, 'Remove') : null,
+      item.kind === 'missing' ? h('button', { class: 'btn small', onclick: () => relinkDialog(item) }, 'Relink…') : null,
+      item.kind === 'missing' ? h('button', { class: 'btn small danger', onclick: async () => {
+        if (await confirmBox('Forget missing file', `Delete the notes stored for "${item.rel}"?`, 'Forget')) {
+          state.selected.clear();
+          applyMeta(api.assets.forget(state.pid, [item.rel]));
+        }
+      } }, 'Forget') : null),
+    item.kind === 'missing' ? h('p', { class: 'pill bad', style: 'display:inline-block' }, 'This file no longer exists. Relink its notes to a moved/renamed file, or forget them.') : null,
+    h('dl', { class: 'kv' },
+      h('dt', null, 'Type'), h('dd', null, cat.label),
+      isFile ? [h('dt', null, 'Size'), h('dd', null, fmtSize(item.size)), h('dt', null, 'Modified'), h('dd', null, fmtDate(item.mtime))] : null,
+      item.kind === 'external' ? [h('dt', null, 'Added'), h('dd', null, fmtDate(item.ext_.createdAt))] : null),
+    field('Status', select(STATUSES, m.status || '', { onchange: (e) => save({ status: e.target.value }) })),
+    field('Tags', tagEditor(m.tags || [], (t) => save({ addTags: [t] }), (t) => save({ removeTags: [t] }))),
+    h('div', { class: 'section-h' }, 'Source & license'),
+    field('Source', select(ORIGINS, m.origin || '', { onchange: (e) => save({ origin: e.target.value }) })),
+    txt('author', 'Author / creator', { placeholder: 'Who made it' }),
+    field('License', h('input', { type: 'text', list: 'dl-lic', value: m.license || '', placeholder: 'e.g. CC BY 4.0, Marketplace license', onchange: (e) => save({ license: e.target.value }) })),
+    datalist('dl-lic', LICENSE_SUGGESTIONS),
+    txt('sourceUrl', 'Source URL', { type: 'url', placeholder: 'https://' }),
+    h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: !!m.attribution, onchange: (e) => save({ attribution: e.target.checked }) }), 'Attribution required in credits'),
+    h('div', { class: 'section-h' }, 'Made with'),
+    toolChecks(m.toolIds || [], (tid, on) => save({ toolIds: on ? [...(m.toolIds || []), tid] : (m.toolIds || []).filter((x) => x !== tid) })),
+    h('div', { class: 'section-h' }, 'Notes'),
+    h('textarea', { 'data-fk': 'notes', value: m.notes || '', placeholder: 'Anything worth remembering about this asset', onchange: (e) => save({ notes: e.target.value }) }));
+}
+
+function batchDetail(items) {
+  const save = (patch) => updateItems(items, patch);
+  const files = items.filter((i) => i.kind === 'file').length;
+  return h('div', { class: 'detail' },
+    h('h2', null, `${items.length} items selected`),
+    h('div', { class: 'path' }, `${files} file(s), ${items.length - files} other. Changes apply to all of them.`),
+    h('div', { class: 'actions' }, h('button', { class: 'btn small', onclick: () => { state.selected.clear(); render(); } }, 'Clear selection')),
+    field('Set status', select({ '__': '— leave unchanged —', ...STATUSES }, '__', { onchange: (e) => e.target.value !== '__' && save({ status: e.target.value }) })),
+    field('Add tag', tagEditor([], (t) => save({ addTags: [t] }))),
+    field('Remove tag', select({ '': '—', ...Object.fromEntries(allTags().map((t) => [t, '#' + t])) }, '', { onchange: (e) => e.target.value && save({ removeTags: [e.target.value] }) })),
+    h('div', { class: 'section-h' }, 'Source & license'),
+    field('Set source', select({ '__': '— leave unchanged —', ...ORIGINS }, '__', { onchange: (e) => e.target.value !== '__' && save({ origin: e.target.value }) })),
+    field('Set author', h('input', { type: 'text', placeholder: 'Applies on Enter', onkeydown: (e) => e.key === 'Enter' && save({ author: e.target.value }) })),
+    field('Set license', h('input', { type: 'text', list: 'dl-lic', placeholder: 'Applies on Enter', onkeydown: (e) => e.key === 'Enter' && save({ license: e.target.value }) })),
+    datalist('dl-lic', LICENSE_SUGGESTIONS),
+    h('div', { class: 'section-h' }, 'Add "made with" tool'),
+    state.meta.tools.length
+      ? select({ '': '— choose a tool —', ...Object.fromEntries(state.meta.tools.map((t) => [t.id, t.name])) }, '', { onchange: (e) => e.target.value && save({ addToolIds: [e.target.value] }) })
+      : h('div', { class: 'muted' }, 'No tools tracked yet.'));
+}
+
+async function externalDialog(existing) {
+  const x = existing || {};
+  const name = h('input', { type: 'text', value: x.name || '', placeholder: 'e.g. "Medieval Village Pack" or "Main theme (licensed)"' });
+  const cat = select(Object.fromEntries(Object.entries(CATEGORIES).map(([k, v]) => [k, v.label])), x.category || 'model');
+  const origin = select(ORIGINS, x.origin || (existing ? '' : 'purchased'));
+  const author = h('input', { type: 'text', value: x.author || '' });
+  const lic = h('input', { type: 'text', list: 'dl-lic2', value: x.license || '' });
+  const url = h('input', { type: 'url', value: x.sourceUrl || '', placeholder: 'https://' });
+  const body = h('div', null,
+    h('p', { class: 'muted', style: 'margin-top:0' }, 'Track an asset that isn\'t a file in this folder: a marketplace pack, a cloud library item, music licensed separately, and so on.'),
+    field('Name', name), h('div', { class: 'row' }, field('Type', cat), field('Source', origin)),
+    h('div', { class: 'row' }, field('Author', author), field('License', lic)), datalist('dl-lic2', LICENSE_SUGGESTIONS),
+    field('Source URL', url));
+  const r = await modal({ title: existing ? 'Edit external asset' : 'Add external asset', body, actions: [
+    { label: 'Cancel', value: null },
+    { label: existing ? 'Save' : 'Add', primary: true, onClick: () => {
+      if (!name.value.trim()) { toast('Give it a name.', true); return false; }
+      return { ...x, name: name.value, category: cat.value, origin: origin.value, author: author.value, license: lic.value, sourceUrl: url.value };
+    } }] });
+  if (!r) return;
+  const meta = await applyMeta(api.external.upsert(state.pid, r));
+  if (meta && !existing) {
+    const added = meta.external[meta.external.length - 1];
+    select1('x:' + added.id);
+  }
+}
+
+async function relinkDialog(item) {
+  const candidates = state.scan.files.filter((f) => !state.meta.assets[f.rel] && (f.ext === item.ext || f.name === item.name))
+    .sort((a, b) => (b.name === item.name) - (a.name === item.name));
+  if (!candidates.length) return toast('No untracked file with the same type to relink to.', true);
+  const sel = select(Object.fromEntries(candidates.map((f) => [f.rel, f.rel])), candidates[0].rel, { size: 10, style: 'height:auto' });
+  const to = await modal({ title: `Relink "${item.name}"`, body: h('div', null, h('p', { class: 'muted' }, 'Move this item\'s notes, tags and license info to:'), sel),
+    actions: [{ label: 'Cancel', value: null }, { label: 'Relink', primary: true, onClick: () => sel.value }] });
+  if (!to) return;
+  const meta = await applyMeta(api.assets.relink(state.pid, item.rel, to));
+  if (meta) {
+    state.scan.missing = state.scan.missing.filter((m) => m.rel !== item.rel);
+    select1('f:' + to);
+  }
+}
+
+// ---------------------------------------------------------------------- tools
+function viewTools() {
+  const tools = state.meta.tools.slice().sort((a, b) => (a.category || '').localeCompare(b.category || '') || a.name.localeCompare(b.name));
+  const head = h('div', { class: 'row', style: 'margin-bottom:14px;flex-wrap:wrap' },
+    h('div', { style: 'flex:3' }, h('div', { class: 'muted' }, 'Software, engines, plugins, libraries and services used to make this game. Detection reads project files (e.g. .uproject, ProjectVersion.txt, project.godot, package manifests) and file types (.blend, .psd, .spp…).')),
+    h('div', { class: 'row', style: 'flex:none' },
+      h('button', { class: 'btn', onclick: detectDialog }, 'Detect tools'),
+      h('button', { class: 'btn primary', onclick: () => toolDialog() }, '+ Add tool')));
+  if (!tools.length) return [head, h('div', { class: 'empty' }, h('h2', null, 'No tools yet'), h('p', null, 'Use "Detect tools" to scan the project, or add them yourself.'))];
+  return [head, h('table', { class: 'list' },
+    h('thead', null, h('tr', null, ['Tool', 'Category', 'Version', 'License', 'Cost', 'Used for', 'Assets'].map((c) => h('th', null, c)))),
+    h('tbody', null, tools.map((t) => h('tr', { class: 'clickable' + (state.toolSel === t.id ? ' selected' : ''), onclick: () => { state.toolSel = t.id; render(); }, ondblclick: () => toolDialog(t) },
+      h('td', null, h('strong', null, t.name), t.source === 'detected' ? h('span', { class: 'pill', style: 'margin-left:6px' }, 'detected') : null,
+        (() => {
+          const s = installStatus(t);
+          return s ? h('span', { class: 'pill ' + (s.ok ? 'ok' : 'warn'), style: 'margin-left:6px', title: 'Compared with the last "Installed engines & tools" scan of this PC' }, s.text) : null;
+        })()),
+      h('td', null, t.category || ''),
+      h('td', { class: 'mono' }, t.version || ''),
+      h('td', null, t.license || h('span', { class: 'pill warn' }, 'not set')),
+      h('td', null, t.cost || ''),
+      h('td', { class: 'ellipsis', style: 'max-width:260px' }, t.usedFor || ''),
+      h('td', { class: 'muted' }, toolUsage(t.id) || '')))))];
+}
+
+function toolDetail() {
+  const t = state.meta.tools.find((x) => x.id === state.toolSel);
+  if (!t) return h('div');
+  const linked = [
+    ...Object.entries(state.meta.assets).filter(([, a]) => (a.toolIds || []).includes(t.id)).map(([rel]) => ({ key: 'f:' + rel, label: rel })),
+    ...state.meta.external.filter((x) => (x.toolIds || []).includes(t.id)).map((x) => ({ key: 'x:' + x.id, label: x.name + ' (external)' })),
+  ];
+  return h('div', { class: 'detail' },
+    h('h2', null, t.name),
+    h('div', { class: 'path' }, [t.category, t.version].filter(Boolean).join(' · ')),
+    h('div', { class: 'actions' },
+      h('button', { class: 'btn small', onclick: () => toolDialog(t) }, 'Edit'),
+      t.url ? h('button', { class: 'btn small', onclick: () => guard(() => api.shell.url(t.url)) }, 'Website') : null,
+      h('button', { class: 'btn small danger', onclick: async () => {
+        if (await confirmBox('Remove tool', `Remove "${t.name}" from this project? Links from assets to it are also removed.`, 'Remove')) {
+          state.toolSel = null;
+          applyMeta(api.tools.remove(state.pid, t.id));
+        }
+      } }, 'Remove'),
+      h('button', { class: 'btn small', onclick: () => { state.toolSel = null; render(); } }, 'Close')),
+    h('dl', { class: 'kv' },
+      h('dt', null, 'License'), h('dd', null, t.license || '—'),
+      h('dt', null, 'Cost'), h('dd', null, t.cost || '—'),
+      h('dt', null, 'Used for'), h('dd', null, t.usedFor || '—'),
+      h('dt', null, 'Added'), h('dd', null, fmtDate(t.addedAt)),
+      h('dt', null, 'Source'), h('dd', null, t.source === 'detected' ? 'Auto-detected' : 'Added manually')),
+    t.notes ? [h('div', { class: 'section-h' }, 'Notes'), h('p', { style: 'white-space:pre-wrap' }, t.notes)] : null,
+    h('div', { class: 'section-h' }, `Assets made with ${t.name} (${linked.length})`),
+    linked.length ? linked.slice(0, 200).map((l) => h('div', { class: 'issue', onclick: () => { state.view = 'assets'; state.filters = { q: '', cat: '', status: '', origin: '', tag: '', only: '' }; select1(l.key); } }, h('span', { class: 'ellipsis' }, l.label)))
+      : h('div', { class: 'muted' }, 'Link assets to this tool from the asset details pane ("Made with").'));
+}
+
+async function toolDialog(existing) {
+  const t = existing || {};
+  const lib = state.library;
+  const name = h('input', { type: 'text', list: 'dl-toollib', value: t.name || '', placeholder: 'e.g. Blender', oninput: (e) => {
+    const hit = lib.find((x) => x.name.toLowerCase() === e.target.value.toLowerCase());
+    if (hit && !existing) {
+      if (hit.category) cat.value = hit.category;
+      if (hit.url && !url.value) url.value = hit.url;
+      if (hit.license && !lic.value) lic.value = hit.license;
+    }
+  } });
+  const cat = select(TOOL_CATEGORIES, t.category || 'Other');
+  const ver = h('input', { type: 'text', value: t.version || '', placeholder: 'e.g. 4.2 LTS' });
+  const lic = h('input', { type: 'text', list: 'dl-lic3', value: t.license || '' });
+  const cost = h('input', { type: 'text', value: t.cost || '', placeholder: 'e.g. Free, $20/mo, one-time $99' });
+  const url = h('input', { type: 'url', value: t.url || '', placeholder: 'https://' });
+  const usedFor = h('input', { type: 'text', value: t.usedFor || '', placeholder: 'e.g. character modeling, rigging' });
+  const notes = h('textarea', { value: t.notes || '' });
+  const body = h('div', null,
+    field('Name', name), datalist('dl-toollib', lib.map((x) => x.name)),
+    h('div', { class: 'row' }, field('Category', cat), field('Version', ver)),
+    h('div', { class: 'row' }, field('License', lic), field('Cost', cost)), datalist('dl-lic3', LICENSE_SUGGESTIONS),
+    field('Website', url), field('Used for', usedFor), field('Notes', notes));
+  const r = await modal({ title: existing ? `Edit ${t.name}` : 'Add tool', body, actions: [
+    { label: 'Cancel', value: null },
+    { label: existing ? 'Save' : 'Add', primary: true, onClick: () => {
+      if (!name.value.trim()) { toast('Give the tool a name.', true); return false; }
+      return { id: t.id, name: name.value, category: cat.value, version: ver.value, license: lic.value, cost: cost.value, url: url.value, usedFor: usedFor.value, notes: notes.value };
+    } }] });
+  if (!r) return;
+  const meta = await applyMeta(api.tools.upsert(state.pid, r));
+  if (meta) state.library = await api.tools.library();
+}
+
+async function detectDialog() {
+  const found = await guard(() => api.tools.detect(state.pid));
+  if (!found) return;
+  if (!found.length) return toast('No tools detected from the project files.');
+  const checks = new Map();
+  const body = h('table', { class: 'list' },
+    h('thead', null, h('tr', null, ['', 'Tool', 'Category', 'Version', 'Evidence'].map((c) => h('th', null, c)))),
+    h('tbody', null, found.map((t, i) => {
+      const cb = h('input', { type: 'checkbox', checked: !t.alreadyTracked, disabled: t.alreadyTracked });
+      checks.set(i, cb);
+      return h('tr', null, h('td', null, cb), h('td', null, t.name, t.alreadyTracked ? h('span', { class: 'pill ok', style: 'margin-left:6px' }, 'tracked') : null), h('td', null, t.category), h('td', { class: 'mono' }, t.version), h('td', { class: 'muted', style: 'font-size:12px' }, t.evidence));
+    })));
+  const picked = await modal({ title: `Detected ${found.length} tool(s)`, wide: true, body, actions: [
+    { label: 'Cancel', value: null },
+    { label: 'Add selected', primary: true, onClick: () => found.filter((t, i) => checks.get(i).checked && !t.alreadyTracked) }] });
+  if (!picked || !picked.length) return;
+  const lib = new Map(state.library.map((x) => [x.name.toLowerCase(), x]));
+  const meta = await applyMeta(api.tools.upsert(state.pid, picked.map((t) => ({
+    name: t.name, category: t.category, version: t.version, url: t.url, source: 'detected',
+    license: (lib.get(t.name.toLowerCase()) || {}).license || '', notes: t.evidence ? `Detected from: ${t.evidence}` : '',
+  }))));
+  if (meta) {
+    state.library = await api.tools.library();
+    toast(`Added ${picked.length} tool(s)`);
+  }
+}
+
+// -------------------------------------------------------------------- credits
+function creditsData() {
+  const items = buildItems().filter((i) => i.kind !== 'missing');
+  const third = items.filter((i) => THIRD_PARTY.has(itemMetaOf(i).origin));
+  return { third, tools: state.meta.tools.slice().sort((a, b) => a.name.localeCompare(b.name)) };
+}
+
+function creditsMarkdown() {
+  const { third, tools } = creditsData();
+  const lines = [`# Credits: ${state.meta.name}`, ''];
+  if (tools.length) {
+    lines.push('## Tools & software', '');
+    const byCat = {};
+    for (const t of tools) (byCat[t.category || 'Other'] = byCat[t.category || 'Other'] || []).push(t);
+    for (const [c, list] of Object.entries(byCat).sort()) {
+      lines.push(`### ${c}`);
+      for (const t of list) lines.push(`- **${t.name}**${t.version ? ' ' + t.version : ''}${t.license ? `: ${t.license}` : ''}${t.url ? ` (${t.url})` : ''}`);
+      lines.push('');
+    }
+  }
+  if (third.length) {
+    lines.push('## Third-party assets', '');
+    for (const it of third.sort((a, b) => a.name.localeCompare(b.name))) {
+      const m = itemMetaOf(it);
+      const parts = [`**${it.name}**`];
+      if (m.author) parts.push(`by ${m.author}`);
+      let line = `- ${parts.join(' ')}`;
+      if (m.license) line += `, licensed under ${m.license}`;
+      if (m.sourceUrl) line += ` (${m.sourceUrl})`;
+      if (m.attribution) line += ' [attribution required]';
+      lines.push(line);
+    }
+    lines.push('');
+  }
+  if (!tools.length && !third.length) lines.push('_Nothing recorded yet._');
+  return lines.join('\n');
+}
+
+const csvCell = (v) => {
+  let s = String(v == null ? '' : v);
+  if (/^[=+\-@\t\r]/.test(s)) s = "'" + s; // avoid formula injection in spreadsheets
+  return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+};
+function assetsCsv() {
+  const toolName = new Map(state.meta.tools.map((t) => [t.id, t.name]));
+  const rows = [['name', 'path', 'type', 'kind', 'status', 'source', 'author', 'license', 'source_url', 'attribution_required', 'tags', 'made_with', 'notes']];
+  for (const it of buildItems()) {
+    const m = itemMetaOf(it);
+    if (!Object.keys(m).length && it.kind === 'file') continue;
+    rows.push([it.name, it.rel, it.category, it.kind, m.status || '', m.origin || '', m.author || '', m.license || '', m.sourceUrl || '', m.attribution ? 'yes' : '', (m.tags || []).join(';'), (m.toolIds || []).map((i) => toolName.get(i)).filter(Boolean).join(';'), m.notes || '']);
+  }
+  return rows.map((r) => r.map(csvCell).join(',')).join('\r\n');
+}
+function toolsCsv() {
+  const rows = [['name', 'category', 'version', 'license', 'cost', 'url', 'used_for', 'assets_linked', 'notes']];
+  for (const t of state.meta.tools) rows.push([t.name, t.category, t.version, t.license, t.cost, t.url, t.usedFor, toolUsage(t.id), t.notes]);
+  return rows.map((r) => r.map(csvCell).join(',')).join('\r\n');
+}
+
+function viewCredits() {
+  const md = creditsMarkdown();
+  const { third } = creditsData();
+  const unlicensed = third.filter((i) => !itemMetaOf(i).license).length;
+  const slug = state.meta.name.replace(/[^\w-]+/g, '_');
+  const save = async (name, content) => {
+    const p = await guard(() => api.saveFile(name, content));
+    if (p) toast(`Saved ${p}`);
+  };
+  return [
+    h('div', { class: 'row', style: 'margin-bottom:12px;flex-wrap:wrap' },
+      h('div', { style: 'flex:3' }, h('div', { class: 'muted' }, 'Generated from tools and from assets whose source is set to a third-party option.'),
+        unlicensed ? h('div', { class: 'pill warn', style: 'display:inline-block;margin-top:6px' }, `${unlicensed} third-party asset(s) have no license recorded`) : null),
+      h('div', { class: 'row', style: 'flex:none' },
+        h('button', { class: 'btn', onclick: () => guard(() => api.copy(md)).then(() => toast('Copied')) }, 'Copy'),
+        h('button', { class: 'btn', onclick: () => save(`CREDITS_${slug}.md`, md) }, 'Export .md'),
+        h('button', { class: 'btn', onclick: () => save(`${slug}_assets.csv`, assetsCsv()) }, 'Assets .csv'),
+        h('button', { class: 'btn', onclick: () => save(`${slug}_tools.csv`, toolsCsv()) }, 'Tools .csv'))),
+    h('pre', { class: 'credits' }, md),
+  ];
+}
+
+// ------------------------------------------------------------ activity, settings
+function viewActivity() {
+  if (!state.meta.activity.length) return h('div', { class: 'empty' }, 'No activity yet.');
+  return h('div', null, state.meta.activity.map((a) => h('div', { class: 'activity-item' }, h('time', null, fmtDate(a.at)), h('span', null, a.text))));
+}
+
+function viewSettings() {
+  const m = state.meta;
+  const proj = state.projects.find((p) => p.id === state.pid);
+  const name = h('input', { type: 'text', value: m.name });
+  const engine = select(ENGINES.includes(m.engine) ? ENGINES : [...ENGINES, m.engine], m.engine);
+  const desc = h('textarea', { value: m.description });
+  return h('div', { style: 'max-width:620px' },
+    h('div', { class: 'panel' },
+      h('h3', null, 'Project details'),
+      field('Name', name), field('Engine', engine), field('Description', desc),
+      h('button', { class: 'btn primary', onclick: async () => {
+        if (await applyMeta(api.projects.update(state.pid, { name: name.value, engine: engine.value, description: desc.value }))) {
+          await refreshProjects();
+          render();
+          toast('Saved');
+        }
+      } }, 'Save')),
+    h('div', { class: 'panel' },
+      h('h3', null, 'Storage'),
+      h('dl', { class: 'kv' }, h('dt', null, 'Folder'), h('dd', null, proj ? proj.root : ''), h('dt', null, 'Metadata'), h('dd', { class: 'mono' }, '.vgbuilder/project.json')),
+      h('p', { class: 'muted' }, 'Notes, tags, licenses and tools are stored in the project folder, so they can be committed to version control and shared with the team. Files themselves are never moved or modified.')),
+    h('div', { class: 'panel' },
+      h('h3', null, 'Remove project'),
+      h('p', { class: 'muted' }, 'Removes the project from this list. Files and the .vgbuilder folder stay on disk; add the folder again to restore everything.'),
+      h('button', { class: 'btn danger', onclick: () => removeProject(state.pid) }, 'Remove from VG Builder')));
+}
+
+async function removeProject(id) {
+  const p = state.projects.find((x) => x.id === id);
+  if (!(await confirmBox('Remove project', `Remove "${p ? p.name : 'project'}" from VG Builder? No files are deleted.`, 'Remove'))) return;
+  await guard(() => api.projects.remove(id));
+  await refreshProjects();
+  state.pid = null;
+  state.meta = null;
+  state.view = 'overview';
+  if (state.projects[0]) return openProject(state.projects[0].id);
+  render();
+}
+
+async function addProjectDialog() {
+  let root = '';
+  const rootLabel = h('div', { class: 'mono ellipsis muted' }, 'No folder chosen');
+  const name = h('input', { type: 'text', placeholder: 'Project name' });
+  const engine = select(ENGINES, '');
+  const desc = h('textarea', { placeholder: 'Optional' });
+  const pick = h('button', { class: 'btn', onclick: async () => {
+    const p = await guard(() => api.pickFolder());
+    if (!p) return;
+    root = p;
+    rootLabel.textContent = p;
+    if (!name.value) name.value = p.split(/[\\/]/).filter(Boolean).pop();
+  } }, 'Choose folder…');
+  const body = h('div', null,
+    field('Project folder', h('div', { class: 'row' }, h('div', { style: 'flex:3;min-width:0' }, rootLabel), h('div', { style: 'flex:none' }, pick))),
+    field('Name', name), field('Engine', engine), field('Description', desc),
+    h('p', { class: 'muted' }, 'The engine and tools are detected automatically after the first scan. If the folder already contains VG Builder data, it is picked up.'));
+  const r = await modal({ title: 'Add project', body, actions: [
+    { label: 'Cancel', value: null },
+    { label: 'Add project', primary: true, onClick: () => {
+      if (!root) { toast('Choose a folder first.', true); return false; }
+      return { root, name: name.value, engine: engine.value, description: desc.value };
+    } }] });
+  if (!r) return;
+  const id = await guard(() => api.projects.add(r));
+  if (!id) return;
+  await refreshProjects();
+  state.view = 'overview';
+  await openProject(id);
+  // Offer tool detection for new projects.
+  if (state.meta && !state.meta.tools.length && state.scan) {
+    const found = await guard(() => api.tools.detect(id));
+    if (found && found.length) {
+      const engineHit = found.find((t) => t.category === 'Engine');
+      if (engineHit && !state.meta.engine) {
+        const known = ENGINES.find((e) => engineHit.name.toLowerCase().startsWith(e.toLowerCase().split(' ')[0]) && e);
+        await applyMeta(api.projects.update(id, { engine: known || engineHit.name }));
+        await refreshProjects();
+        render();
+      }
+      toast(`${found.length} tool(s) detected: review them in the Tools tab.`);
+    }
+  }
+}
+
+// ----------------------------------------------------------------------- boot
+document.addEventListener('keydown', (e) => {
+  if ($('.modal-backdrop')) return;
+  if (e.ctrlKey && e.key.toLowerCase() === 'f' && state.pid) {
+    e.preventDefault();
+    if (state.view !== 'assets') { state.view = 'assets'; render(); }
+    $('#search') && $('#search').focus();
+  } else if (e.ctrlKey && e.key.toLowerCase() === 'a' && state.view === 'assets' && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) {
+    e.preventDefault();
+    state.selected = new Set(filteredItems().slice(0, state.limit).map((i) => i.key));
+    render();
+  } else if (e.key === 'Escape' && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) {
+    state.selected.clear();
+    state.toolSel = null;
+    render();
+  } else if (e.key === 'F5') {
+    e.preventDefault();
+    rescan();
+  }
+});
+
+// Files changed on disk: rescan, but not while the user is typing.
+let pendingRescan = null;
+function onDiskChange(id) {
+  if (id !== state.pid) return;
+  clearTimeout(pendingRescan);
+  if (/INPUT|TEXTAREA/.test(document.activeElement.tagName) || $('.modal-backdrop')) {
+    pendingRescan = setTimeout(() => onDiskChange(id), 2000);
+    return;
+  }
+  rescan(true);
+}
+api.onProjectChanged(onDiskChange);
+
+(async function boot() {
+  await guard(async () => {
+    await refreshProjects();
+    state.library = await api.tools.library();
+    state.installed = await api.installed.get();
+    state.appInfo = await api.appInfo();
+  });
+  // First run (or a new PC): find installed engines in the background.
+  if (!state.installed) scanInstalled();
+  if (state.projects[0]) return openProject(state.projects[0].id);
+  render();
+})();
