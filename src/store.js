@@ -291,6 +291,33 @@ class Store {
     lib.sort((a, b) => a.name.localeCompare(b.name));
   }
 
+  // ------------------------------------------------ game design document
+  // Kept in its own file so long documents don't bloat project.json.
+  gddPath(id) {
+    return path.join(this.rootOf(id), META_DIR, 'gdd.json');
+  }
+
+  async getGdd(id) {
+    const doc = await readJson(this.gddPath(id), null);
+    if (!doc) return null;
+    return {
+      title: str(doc.title, 300),
+      updatedAt: str(doc.updatedAt),
+      sections: (Array.isArray(doc.sections) ? doc.sections : []).map((s) => ({ id: str(s.id) || uid(), title: str(s.title, 300), body: str(s.body, 500000) })),
+    };
+  }
+
+  async saveGdd(id, doc) {
+    const clean = {
+      title: str(doc && doc.title, 300),
+      updatedAt: new Date().toISOString(),
+      sections: (doc && Array.isArray(doc.sections) ? doc.sections : []).slice(0, 500).map((s) => ({ id: str(s.id) || uid(), title: str(s.title, 300), body: str(s.body, 500000) })),
+    };
+    const file = this.gddPath(id);
+    await this.enqueue(id + ':gdd', () => writeJsonAtomic(file, clean));
+    return clean;
+  }
+
   async recordScan(id, count) {
     const meta = await this.getProject(id);
     const prev = meta.lastScan && meta.lastScan.count;

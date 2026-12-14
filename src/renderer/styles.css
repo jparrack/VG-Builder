@@ -143,6 +143,48 @@ pre.credits { background: var(--panel); border: 1px solid var(--line); border-ra
 .welcome h1 { font-size: 26px; }
 .welcome ul { text-align: left; color: var(--muted); line-height: 1.8; }
 
+/* game design document */
+.content.content-gdd { padding: 0; overflow: hidden; display: flex; }
+.gdd { display: grid; grid-template-columns: 240px 1fr; flex: 1; min-height: 0; }
+.gdd-outline { border-right: 1px solid var(--line); overflow-y: auto; padding: 10px; background: var(--panel); }
+.gdd-sec { display: flex; align-items: center; gap: 6px; padding: 5px 6px; border-radius: var(--radius); cursor: pointer; }
+.gdd-sec:hover { background: var(--panel-2); }
+.gdd-sec.active { background: #26303d; color: #fff; }
+.gdd-sec-num { color: var(--muted); font-size: 11px; min-width: 16px; text-align: right; }
+.gdd-sec-title { flex: 1; }
+.gdd-sec-tools { display: none; gap: 2px; }
+.gdd-sec:hover .gdd-sec-tools, .gdd-sec.active .gdd-sec-tools { display: flex; }
+.gdd-sec-tools .btn { padding: 0 5px; font-size: 11px; }
+.gdd-main { display: flex; flex-direction: column; min-width: 0; min-height: 0; padding: 14px 20px 8px; }
+input.gdd-doc-title { font-size: 20px; font-weight: 600; border: 1px solid transparent; background: transparent; padding: 4px 6px; margin-bottom: 8px; }
+input.gdd-doc-title:hover { border-color: var(--line); }
+.gdd-toolbar { flex: none; margin-bottom: 10px; }
+.gdd-toolbar > * { flex: none; }
+.seg { display: inline-flex; gap: 2px; }
+.gdd-edit { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+input.gdd-sec-title-input { font-size: 15px; font-weight: 600; }
+textarea.gdd-body { flex: 1; min-height: 200px; resize: none; font: 14px/1.6 var(--font); padding: 12px 14px; }
+.gdd-preview { flex: 1; overflow-y: auto; padding: 4px 6px 40px; max-width: 900px; }
+.gdd-status { flex: none; font-size: 11px; padding: 6px 2px 0; }
+
+.md h1 { font-size: 24px; margin: 6px 0 14px; }
+.md h2 { font-size: 18px; margin: 26px 0 8px; padding-bottom: 4px; border-bottom: 1px solid var(--line); }
+.md h2:hover { color: var(--accent); }
+.md h3 { font-size: 15px; margin: 18px 0 6px; }
+.md h4, .md h5, .md h6 { font-size: 13px; margin: 14px 0 4px; }
+.md p { margin: 0 0 10px; line-height: 1.6; }
+.md ul, .md ol { margin: 0 0 10px; padding-left: 22px; line-height: 1.6; }
+.md li.md-check { list-style: none; margin-left: -18px; }
+.md code { font-family: var(--mono); font-size: 12px; background: var(--panel-2); padding: 1px 5px; border-radius: 4px; }
+.md pre { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 10px 12px; overflow-x: auto; }
+.md pre code { background: none; padding: 0; }
+.md blockquote { margin: 0 0 10px; padding: 2px 12px; border-left: 3px solid var(--accent-2); color: var(--muted); }
+.md hr { border: 0; border-top: 1px solid var(--line); margin: 16px 0; }
+.md a { color: var(--accent); }
+.md table.md-table { border-collapse: collapse; margin: 0 0 12px; }
+.md table.md-table th, .md table.md-table td { border: 1px solid var(--line); padding: 5px 10px; text-align: left; }
+.md table.md-table th { background: var(--panel); }
+
 /* modal */
 .modal-backdrop { position: fixed; inset: 0; background: rgba(0,0,0,.55); display: grid; place-items: center; z-index: 50; }
 .modal { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; width: min(560px, 92vw); max-height: 88vh; display: flex; flex-direction: column; box-shadow: 0 20px 60px rgba(0,0,0,.5); }

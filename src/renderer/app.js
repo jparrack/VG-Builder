@@ -205,6 +205,8 @@ async function refreshProjects() {
 }
 
 async function openProject(id) {
+  flushGdd();
+  state.gdd = null;
   state.page = 'project';
   state.pid = id;
   state.meta = null;
@@ -507,7 +509,7 @@ async function manualToolDialog(existing) {
   }
 }
 
-const VIEWS = [['overview', 'Overview'], ['assets', 'Assets'], ['tools', 'Tools'], ['credits', 'Credits & Licenses'], ['activity', 'Activity'], ['settings', 'Settings']];
+const VIEWS = [['overview', 'Overview'], ['design', 'Design Doc'], ['assets', 'Assets'], ['tools', 'Tools'], ['credits', 'Credits & Licenses'], ['activity', 'Activity'], ['settings', 'Settings']];
 
 function renderMain() {
   const main = $('#main');
@@ -534,9 +536,9 @@ function renderMain() {
     h('button', { class: 'btn', onclick: () => guard(() => api.shell.reveal(state.pid, '.')) }, 'Open folder'),
     h('button', { class: 'btn', disabled: state.scanning, onclick: () => rescan() }, state.scanning ? 'Scanning…' : 'Rescan'));
   const tabs = h('div', { class: 'tabs' }, VIEWS.map(([k, label]) =>
-    h('button', { class: 'tab' + (state.view === k ? ' active' : ''), onclick: () => { state.view = k; render(); } }, label)));
-  const content = h('div', { class: 'content' });
-  const view = { overview: viewOverview, assets: viewAssets, tools: viewTools, credits: viewCredits, activity: viewActivity, settings: viewSettings }[state.view];
+    h('button', { class: 'tab' + (state.view === k ? ' active' : ''), onclick: () => { flushGdd(); state.view = k; render(); } }, label)));
+  const content = h('div', { class: 'content' + (state.view === 'design' ? ' content-gdd' : '') });
+  const view = { overview: viewOverview, design: viewDesign, assets: viewAssets, tools: viewTools, credits: viewCredits, activity: viewActivity, settings: viewSettings }[state.view];
   content.append(...[].concat(view()));
   const prevScroll = main.querySelector('.content') && state.view === main.dataset.view ? main.querySelector('.content').scrollTop : 0;
   main.dataset.view = state.view;
@@ -1185,10 +1187,386 @@ async function addProjectDialog() {
   }
 }
 
+// ------------------------------------------------------- game design document
+// state.gdd = { pid, loading, doc, sel, mode: 'edit'|'preview', dirty, savedAt, timer }
+const GDD_TEMPLATES = {
+  full: {
+    label: 'Full GDD',
+    desc: 'Every section a typical game design document has. Delete what you don\'t need.',
+    sections: [
+      ['Overview', '**Working title:** \n**Genre:** \n**Platforms:** \n**Target audience:** \n**Elevator pitch:** One or two sentences that sell the game.\n\n**Unique selling points**\n- \n- \n- '],
+      ['Core gameplay loop', 'What does the player do second-to-second, minute-to-minute and session-to-session?\n\n1. \n2. \n3. '],
+      ['Mechanics', '### Movement\n\n### Combat / interaction\n\n### Systems\n'],
+      ['Controls', '| Action | Keyboard & mouse | Gamepad |\n|---|---|---|\n| Move | WASD | Left stick |\n| Jump | Space | A |'],
+      ['Story & setting', '**Premise:** \n\n**Setting:** \n\n**Tone:** '],
+      ['Characters', '### Player character\n\n### Allies\n\n### Enemies\n'],
+      ['World & levels', 'List the levels / areas, their goal, and how difficulty ramps.\n\n| Level | Goal | New mechanic | Notes |\n|---|---|---|---|\n|  |  |  |  |'],
+      ['Art direction', '**Style:** \n**Palette:** \n**References:** \n'],
+      ['Audio', '**Music:** \n**Sound effects:** \n**Voice:** '],
+      ['UI / UX', '- Main menu\n- HUD\n- Pause menu\n- Settings'],
+      ['Progression & economy', 'How does the player grow? What do they earn and spend?'],
+      ['Monetization', 'Premium / free-to-play / DLC…'],
+      ['Technical', '__TOOLS__'],
+      ['Scope & milestones', '- [ ] Prototype\n- [ ] Vertical slice\n- [ ] Alpha\n- [ ] Beta\n- [ ] Release'],
+      ['Risks & open questions', '- '],
+    ],
+  },
+  onepage: {
+    label: 'One-page GDD',
+    desc: 'A short pitch-sized document for jams and prototypes.',
+    sections: [
+      ['Pitch', '**Title:** \n**Genre:** \n**Platform:** \n\nOne paragraph describing the game.'],
+      ['Core loop', '1. \n2. \n3. '],
+      ['Key features', '- \n- \n- '],
+      ['Look & feel', '**Art:** \n**Audio:** '],
+      ['Scope', '__TOOLS__\n\n- [ ] Playable prototype\n- [ ] Polished build'],
+    ],
+  },
+  blank: { label: 'Blank', desc: 'Start from a single empty section.', sections: [['Overview', '']] },
+};
+
+const newId = () => (crypto.randomUUID ? crypto.randomUUID() : String(Date.now() + Math.random()));
+
+function toolsMarkdown() {
+  const tools = state.meta.tools.slice().sort((a, b) => (a.category || '').localeCompare(b.category || '') || a.name.localeCompare(b.name));
+  if (!tools.length) return '- (no tools tracked yet: add them in the Tools tab)';
+  return tools.map((t) => `- **${t.name}**${t.version ? ' ' + t.version : ''}${t.category ? ` (${t.category})` : ''}${t.usedFor ? `: ${t.usedFor}` : ''}`).join('\n');
+}
+function thirdPartyMarkdown() {
+  const list = buildItems().filter((i) => i.kind !== 'missing' && THIRD_PARTY.has(itemMetaOf(i).origin));
+  if (!list.length) return '- (no third-party assets recorded)';
+  return list.map((i) => {
+    const m = itemMetaOf(i);
+    return `- ${i.name}${m.author ? ` by ${m.author}` : ''}${m.license ? ` (${m.license})` : ''}`;
+  }).join('\n');
+}
+
+function gddFromTemplate(key) {
+  const t = GDD_TEMPLATES[key];
+  const engine = state.meta.engine ? `**Engine:** ${state.meta.engine}\n\n` : '';
+  return {
+    title: `${state.meta.name}: Game Design Document`,
+    sections: t.sections.map(([title, body]) => ({ id: newId(), title, body: body.replace('__TOOLS__', `${engine}**Tools**\n${toolsMarkdown()}`) })),
+  };
+}
+
+function gddMarkdown(doc) {
+  const parts = [`# ${doc.title || 'Game Design Document'}`, ''];
+  for (const s of doc.sections) parts.push(`## ${s.title || 'Untitled section'}`, '', s.body.trim(), '');
+  return parts.join('\n');
+}
+
+async function loadGdd() {
+  const pid = state.pid;
+  state.gdd = { pid, loading: true, doc: null, sel: null, mode: 'edit', dirty: false, savedAt: null, timer: null };
+  const doc = await guard(() => api.gdd.get(pid));
+  if (!state.gdd || state.gdd.pid !== pid) return;
+  state.gdd.loading = false;
+  state.gdd.doc = doc || null;
+  state.gdd.savedAt = doc ? doc.updatedAt : null;
+  state.gdd.sel = doc && doc.sections[0] ? doc.sections[0].id : null;
+  if (state.view === 'design') renderMain();
+}
+
+function gddStatusText() {
+  const g = state.gdd;
+  if (!g || !g.doc) return '';
+  const words = g.doc.sections.reduce((n, s) => n + (s.body.match(/\S+/g) || []).length, 0);
+  const saved = g.saving ? 'Saving…' : g.dirty ? 'Unsaved changes' : g.savedAt ? `Saved ${new Date(g.savedAt).toLocaleTimeString()}` : '';
+  return `${words.toLocaleString()} words · ${g.doc.sections.length} sections · ${saved}`;
+}
+function updateGddStatus() {
+  const el = $('#gdd-status');
+  if (el) el.textContent = gddStatusText();
+}
+
+// Mark the document changed and save shortly after typing stops.
+function gddChanged() {
+  const g = state.gdd;
+  g.dirty = true;
+  updateGddStatus();
+  clearTimeout(g.timer);
+  g.timer = setTimeout(flushGdd, 800);
+}
+
+function flushGdd() {
+  const g = state.gdd;
+  if (!g || !g.dirty || !g.doc) return;
+  clearTimeout(g.timer);
+  g.dirty = false;
+  g.saving = true;
+  updateGddStatus();
+  const { pid, doc } = g;
+  guard(() => api.gdd.save(pid, doc)).then((saved) => {
+    g.saving = false;
+    if (saved) g.savedAt = saved.updatedAt;
+    else g.dirty = true; // keep it marked so the next change retries
+    updateGddStatus();
+  });
+}
+
+function insertAtCursor(ta, text) {
+  const start = ta.selectionStart;
+  const end = ta.selectionEnd;
+  const before = ta.value.slice(0, start);
+  const pad = before && !before.endsWith('\n') ? '\n' : '';
+  ta.value = before + pad + text + ta.value.slice(end);
+  const pos = start + pad.length + text.length;
+  ta.setSelectionRange(pos, pos);
+  ta.focus();
+  ta.dispatchEvent(new Event('input'));
+}
+
+function viewDesign() {
+  if (!state.gdd || state.gdd.pid !== state.pid) {
+    loadGdd();
+    return h('div', { class: 'empty' }, 'Loading…');
+  }
+  const g = state.gdd;
+  if (g.loading) return h('div', { class: 'empty' }, 'Loading…');
+
+  // No document yet: pick a template.
+  if (!g.doc) {
+    return h('div', { style: 'max-width:760px;margin:30px auto' },
+      h('h2', { style: 'margin-top:0' }, 'Game Design Document'),
+      h('p', { class: 'muted' }, `Write down what ${state.meta.name} is: the pitch, mechanics, story, art direction and scope. It is saved inside the project folder (.vgbuilder/gdd.json) and can be exported as Markdown.`),
+      h('div', { class: 'cards' }, Object.entries(GDD_TEMPLATES).map(([k, t]) =>
+        h('div', { class: 'card', style: 'cursor:pointer', onclick: () => {
+          g.doc = gddFromTemplate(k);
+          g.sel = g.doc.sections[0].id;
+          gddChanged();
+          renderMain();
+        } }, h('div', { style: 'font-weight:600;margin-bottom:4px' }, t.label), h('div', { class: 'lbl' }, t.desc), h('div', { class: 'lbl', style: 'margin-top:6px' }, `${t.sections.length} section(s)`)))));
+  }
+
+  const doc = g.doc;
+  const sec = doc.sections.find((s) => s.id === g.sel) || doc.sections[0];
+  if (sec) g.sel = sec.id;
+  const restructure = () => {
+    gddChanged();
+    renderMain();
+  };
+  const move = (i, d) => {
+    const j = i + d;
+    if (j < 0 || j >= doc.sections.length) return;
+    [doc.sections[i], doc.sections[j]] = [doc.sections[j], doc.sections[i]];
+    restructure();
+  };
+  const addSection = () => {
+    const s = { id: newId(), title: 'New section', body: '' };
+    const at = sec ? doc.sections.indexOf(sec) + 1 : doc.sections.length;
+    doc.sections.splice(at, 0, s);
+    g.sel = s.id;
+    g.mode = 'edit';
+    restructure();
+    setTimeout(() => { const t = $('#gdd-sec-title'); if (t) { t.focus(); t.select(); } });
+  };
+  const slug = state.meta.name.replace(/[^\w-]+/g, '_');
+
+  const outline = h('div', { class: 'gdd-outline' },
+    h('div', { class: 'side-title' }, 'Sections', h('button', { class: 'btn small icon', title: 'Add section after the current one', onclick: addSection }, '+')),
+    doc.sections.map((s, i) => h('div', { class: 'gdd-sec' + (s.id === g.sel ? ' active' : ''), 'data-sid': s.id, onclick: () => {
+      flushGdd();
+      g.sel = s.id;
+      if (g.mode === 'preview') {
+        const el = $(`[data-preview-sid="${CSS.escape(s.id)}"]`);
+        if (el) return el.scrollIntoView({ behavior: 'smooth' });
+      }
+      renderMain();
+    } },
+      h('span', { class: 'gdd-sec-num' }, i + 1),
+      h('span', { class: 'gdd-sec-title ellipsis' }, s.title || 'Untitled section'),
+      h('span', { class: 'gdd-sec-tools' },
+        h('button', { class: 'btn icon small', title: 'Move up', onclick: (e) => { e.stopPropagation(); move(i, -1); } }, '↑'),
+        h('button', { class: 'btn icon small', title: 'Move down', onclick: (e) => { e.stopPropagation(); move(i, 1); } }, '↓')))));
+
+  const titleInput = h('input', { type: 'text', class: 'gdd-doc-title', value: doc.title, placeholder: 'Document title', oninput: (e) => { doc.title = e.target.value; gddChanged(); } });
+  const toolbar = h('div', { class: 'row gdd-toolbar' },
+    h('div', { class: 'seg' },
+      h('button', { class: 'btn small' + (g.mode === 'edit' ? ' primary' : ''), onclick: () => { g.mode = 'edit'; renderMain(); } }, 'Write'),
+      h('button', { class: 'btn small' + (g.mode === 'preview' ? ' primary' : ''), onclick: () => { flushGdd(); g.mode = 'preview'; renderMain(); } }, 'Preview')),
+    h('div', { style: 'flex:1' }),
+    h('button', { class: 'btn small', onclick: () => guard(() => api.copy(gddMarkdown(doc))).then(() => toast('Copied as Markdown')) }, 'Copy'),
+    h('button', { class: 'btn small', onclick: async () => {
+      flushGdd();
+      const p = await guard(() => api.saveFile(`${slug}_GDD.md`, gddMarkdown(doc)));
+      if (p) toast(`Saved ${p}`);
+    } }, 'Export .md'));
+
+  let editor;
+  if (g.mode === 'preview') {
+    editor = h('div', { class: 'gdd-preview md' },
+      h('h1', null, doc.title || 'Game Design Document'),
+      doc.sections.map((s) => h('section', { 'data-preview-sid': s.id },
+        h('h2', { title: 'Click to edit', style: 'cursor:pointer', onclick: () => { g.sel = s.id; g.mode = 'edit'; renderMain(); } }, s.title || 'Untitled section'),
+        renderMarkdown(s.body))));
+  } else if (!sec) {
+    editor = h('div', { class: 'empty' }, h('button', { class: 'btn primary', onclick: addSection }, 'Add a section'));
+  } else {
+    const body = h('textarea', { class: 'gdd-body', spellcheck: 'true', value: sec.body, placeholder: 'Write in plain text or Markdown: **bold**, *italic*, # headings, - lists, - [ ] checklists, | tables |', oninput: (e) => { sec.body = e.target.value; gddChanged(); },
+      onkeydown: (e) => {
+        if (e.key === 'Tab') { // indent instead of leaving the box
+          e.preventDefault();
+          insertAtCursorInline(e.target, '  ');
+        }
+      } });
+    editor = h('div', { class: 'gdd-edit' },
+      h('div', { class: 'row', style: 'gap:6px;margin-bottom:8px' },
+        h('input', { type: 'text', id: 'gdd-sec-title', class: 'gdd-sec-title-input', value: sec.title, placeholder: 'Section title', oninput: (e) => {
+          sec.title = e.target.value;
+          const label = $(`.gdd-sec[data-sid="${CSS.escape(sec.id)}"] .gdd-sec-title`);
+          if (label) label.textContent = sec.title || 'Untitled section';
+          gddChanged();
+        } }),
+        h('select', { style: 'flex:none;width:auto', value: '', onchange: (e) => {
+          const v = e.target.value;
+          e.target.value = '';
+          const snippets = {
+            tools: toolsMarkdown(),
+            assets: thirdPartyMarkdown(),
+            check: '- [ ] ',
+            table: '| Column | Column |\n|---|---|\n|  |  |',
+            heading: '### ',
+            date: new Date().toLocaleDateString(),
+          };
+          if (snippets[v] != null) insertAtCursor(body, snippets[v]);
+        } },
+          h('option', { value: '' }, 'Insert…'),
+          h('option', { value: 'tools' }, 'Project tools list'),
+          h('option', { value: 'assets' }, 'Third-party assets list'),
+          h('option', { value: 'check' }, 'Checklist item'),
+          h('option', { value: 'table' }, 'Table'),
+          h('option', { value: 'heading' }, 'Sub-heading'),
+          h('option', { value: 'date' }, 'Today\'s date')),
+        h('button', { class: 'btn small danger', style: 'flex:none', onclick: async () => {
+          if (!(await confirmBox('Delete section', `Delete the section "${sec.title || 'Untitled section'}" and its text?`, 'Delete'))) return;
+          const i = doc.sections.indexOf(sec);
+          doc.sections.splice(i, 1);
+          g.sel = (doc.sections[i] || doc.sections[i - 1] || {}).id || null;
+          restructure();
+        } }, 'Delete section')),
+      body);
+  }
+
+  return h('div', { class: 'gdd' },
+    outline,
+    h('div', { class: 'gdd-main' },
+      titleInput, toolbar, editor,
+      h('div', { class: 'muted gdd-status', id: 'gdd-status' }, gddStatusText())));
+}
+
+function insertAtCursorInline(ta, text) {
+  const s = ta.selectionStart;
+  ta.value = ta.value.slice(0, s) + text + ta.value.slice(ta.selectionEnd);
+  ta.setSelectionRange(s + text.length, s + text.length);
+  ta.dispatchEvent(new Event('input'));
+}
+
+// Minimal, safe Markdown -> DOM (no innerHTML). Headings, lists, checklists,
+// tables, quotes, code blocks, rules, **bold**, *italic*, `code`, [links](url).
+function renderMarkdown(src) {
+  const out = h('div');
+  const lines = String(src || '').replace(/\r\n?/g, '\n').split('\n');
+  let i = 0;
+  let para = [];
+  const flushPara = () => {
+    if (para.length) out.append(h('p', null, inlineMd(para.join('\n'))));
+    para = [];
+  };
+  while (i < lines.length) {
+    const line = lines[i];
+    let m;
+    if (/^```/.test(line)) {
+      flushPara();
+      const code = [];
+      i++;
+      while (i < lines.length && !/^```/.test(lines[i])) code.push(lines[i++]);
+      i++;
+      out.append(h('pre', null, h('code', null, code.join('\n'))));
+      continue;
+    }
+    if (!line.trim()) { flushPara(); i++; continue; }
+    if ((m = line.match(/^(#{1,6})\s+(.*)$/))) {
+      flushPara();
+      out.append(h('h' + Math.min(6, m[1].length + 2), null, inlineMd(m[2])));
+      i++;
+      continue;
+    }
+    if (/^\s*([-*_])(\s*\1){2,}\s*$/.test(line)) { flushPara(); out.append(h('hr')); i++; continue; }
+    if (/^>\s?/.test(line)) {
+      flushPara();
+      const q = [];
+      while (i < lines.length && /^>\s?/.test(lines[i])) q.push(lines[i++].replace(/^>\s?/, ''));
+      out.append(h('blockquote', null, renderMarkdown(q.join('\n'))));
+      continue;
+    }
+    if (/^\s*\|.*\|\s*$/.test(line)) {
+      flushPara();
+      const rows = [];
+      while (i < lines.length && /^\s*\|.*\|\s*$/.test(lines[i])) rows.push(lines[i++]);
+      const cells = (r) => r.trim().replace(/^\||\|$/g, '').split('|').map((c) => c.trim());
+      const isSep = (r) => cells(r).every((c) => /^:?-{2,}:?$/.test(c));
+      const head = rows.length > 1 && isSep(rows[1]) ? cells(rows[0]) : null;
+      const bodyRows = (head ? rows.slice(2) : rows).filter((r) => !isSep(r));
+      out.append(h('table', { class: 'md-table' },
+        head ? h('thead', null, h('tr', null, head.map((c) => h('th', null, inlineMd(c))))) : null,
+        h('tbody', null, bodyRows.map((r) => h('tr', null, cells(r).map((c) => h('td', null, inlineMd(c))))))));
+      continue;
+    }
+    if (/^\s*([-*+]|\d+[.)])\s+/.test(line)) {
+      flushPara();
+      const ordered = /^\s*\d+[.)]\s+/.test(line);
+      const list = h(ordered ? 'ol' : 'ul');
+      while (i < lines.length && /^\s*([-*+]|\d+[.)])\s+/.test(lines[i])) {
+        const text = lines[i++].replace(/^\s*([-*+]|\d+[.)])\s+/, '');
+        const cb = text.match(/^\[( |x|X)\]\s*(.*)$/);
+        list.append(cb
+          ? h('li', { class: 'md-check' }, h('input', { type: 'checkbox', checked: cb[1] !== ' ', disabled: true }), ' ', inlineMd(cb[2]))
+          : h('li', null, inlineMd(text)));
+      }
+      out.append(list);
+      continue;
+    }
+    para.push(line);
+    i++;
+  }
+  flushPara();
+  return out;
+}
+
+function inlineMd(text) {
+  const frag = document.createDocumentFragment();
+  // Underscore emphasis only at word edges, so snake_case_names stay intact.
+  const re = /(\*\*([^*]+)\*\*|(?<!\w)__([^_]+)__(?!\w)|\*([^*\s][^*]*)\*|(?<!\w)_([^_\s][^_]*)_(?!\w)|`([^`]+)`|\[([^\]]+)\]\(([^)\s]+)\)|\n)/g;
+  let last = 0;
+  let m;
+  while ((m = re.exec(text))) {
+    if (m.index > last) frag.append(text.slice(last, m.index));
+    if (m[2] || m[3]) frag.append(h('strong', null, inlineMd(m[2] || m[3])));
+    else if (m[4] || m[5]) frag.append(h('em', null, inlineMd(m[4] || m[5])));
+    else if (m[6]) frag.append(h('code', null, m[6]));
+    else if (m[7]) {
+      const url = m[8];
+      frag.append(/^https?:\/\//i.test(url)
+        ? h('a', { href: '#', title: url, onclick: (e) => { e.preventDefault(); guard(() => api.shell.url(url)); } }, m[7])
+        : m[7]);
+    } else frag.append(h('br'));
+    last = re.lastIndex;
+  }
+  if (last < text.length) frag.append(text.slice(last));
+  return frag;
+}
+
+// Save the design doc if the window is closing mid-edit.
+window.addEventListener('beforeunload', flushGdd);
+
 // ----------------------------------------------------------------------- boot
 document.addEventListener('keydown', (e) => {
   if ($('.modal-backdrop')) return;
-  if (e.ctrlKey && e.key.toLowerCase() === 'f' && state.pid) {
+  if (e.ctrlKey && e.key.toLowerCase() === 's') {
+    e.preventDefault();
+    flushGdd();
+  } else if (e.ctrlKey && e.key.toLowerCase() === 'f' && state.pid && state.view !== 'design') {
     e.preventDefault();
     if (state.view !== 'assets') { state.view = 'assets'; render(); }
     $('#search') && $('#search').focus();

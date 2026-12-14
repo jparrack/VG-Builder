@@ -117,6 +117,8 @@ const handlers = {
   },
   'projects:root': (id) => store.rootOf(id),
   'assets:scan': (id) => doScan(id),
+  'gdd:get': (id) => store.getGdd(id),
+  'gdd:save': (id, doc) => store.saveGdd(id, doc),
   'assets:update': (id, rels, patch) => store.updateAssets(id, rels, patch || {}),
   'assets:forget': (id, rels) => store.forgetAssets(id, rels),
   'assets:relink': (id, from, to) => store.relinkAsset(id, from, to),

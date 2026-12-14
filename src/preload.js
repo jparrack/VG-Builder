@@ -22,6 +22,10 @@ contextBridge.exposeInMainWorld('vg', {
     forget: (id, rels) => call('assets:forget', id, rels),
     relink: (id, from, to) => call('assets:relink', id, from, to),
   },
+  gdd: {
+    get: (id) => call('gdd:get', id),
+    save: (id, doc) => call('gdd:save', id, doc),
+  },
   external: {
     upsert: (id, item) => call('external:upsert', id, item),
     remove: (id, extId) => call('external:remove', id, extId),

@@ -5,6 +5,12 @@ A Windows desktop app that tracks the **assets** and the **tools** used in your 
 ## Features
 
 - **Projects**: point the app at a game project folder. Files are indexed in place and never moved, modified or uploaded.
+- **Design Doc tab**: write the game design document (GDD) section by section.
+  - Start from a full GDD template, a one-page template or a blank document.
+  - Sections can be added, renamed, reordered and deleted.
+  - Write in plain text or Markdown and switch to a rendered preview.
+  - The "Insert" menu adds the project's tools list, third-party assets, checklists or tables.
+  - Saves automatically to `.vgbuilder/gdd.json`. Copy it, or export it as a `.md` file.
 - **Asset browser**: grid and list views, image thumbnails, audio and video previews, search, and filters (type, status, source, tag, issues). Ctrl/Shift-click selects several items for batch edits.
 - **Asset metadata**:
   - status (WIP, review, approved, final, placeholder, deprecated) and tags
