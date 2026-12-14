@@ -94,6 +94,45 @@ HKEY_LOCAL_MACHINE\\SOFTWARE\\EpicGames\\Unreal Engine\\5.4
   assert.equal(classify('Git LFS version 3.5').name, 'Git LFS');
   assert.equal(classify('GitHub Desktop'), null);
 
+  // ---- manual add: inspecting a path the user picked
+  const { inspectPath } = require('../src/installed');
+  mk('Engines/Godot/4.2/Godot_v4.2.2-stable_win64.exe');
+  mk('Engines/Godot/4.4/Godot_v4.4-beta1_mono_win64/Godot_v4.4-beta1_mono_win64.exe');
+  mk('Engines/Godot/4.4/Godot_v4.4-beta1_mono_win64/Godot_v4.4-beta1_mono_win64_console.exe');
+  mk('Engines/UE_Custom/Engine/Build/Build.version', JSON.stringify({ MajorVersion: 5, MinorVersion: 6, PatchVersion: 1 }));
+  mk('Engines/UE_Custom/Engine/Binaries/Win64/UnrealEditor.exe');
+  mk('Engines/Unity/2021.3.45f1/Editor/Unity.exe');
+  mk('Engines/Misc/mytool.exe');
+
+  const godots = await inspectPath(path.join(tmp, 'Engines', 'Godot'));
+  assert.deepEqual(godots.map((g) => g.version).sort(), ['4.2.2-stable', '4.4-beta1'], 'all Godot versions in a folder');
+  assert.ok(godots.every((g) => g.exe && g.source === 'Added manually'));
+  const single = await inspectPath(path.join(tmp, 'Engines', 'Godot', '4.2', 'Godot_v4.2.2-stable_win64.exe'));
+  assert.equal(single.length, 1);
+  assert.equal(single[0].name, 'Godot Engine');
+  const ueFolder = await inspectPath(path.join(tmp, 'Engines', 'UE_Custom'));
+  assert.equal(ueFolder[0].version, '5.6.1', 'Unreal folder -> Build.version');
+  const ueExe = await inspectPath(path.join(tmp, 'Engines', 'UE_Custom', 'Engine', 'Binaries', 'Win64', 'UnrealEditor.exe'));
+  assert.equal(ueExe[0].version, '5.6.1', 'UnrealEditor.exe -> install root -> Build.version');
+  assert.ok(ueExe[0].path.endsWith('UE_Custom'));
+  const unity = await inspectPath(path.join(tmp, 'Engines', 'Unity', '2021.3.45f1'));
+  assert.equal(unity[0].name, 'Unity');
+  assert.equal(unity[0].version, '2021.3.45f1');
+  const unknown = await inspectPath(path.join(tmp, 'Engines', 'Misc', 'mytool.exe'));
+  assert.equal(unknown[0].name, '', 'unknown exe: user fills in the name');
+  await assert.rejects(inspectPath(path.join(tmp, 'nope')), /does not exist/);
+
+  // ---- extra search folders are scanned
+  const withExtra = await detectInstalled({
+    regQuery: async () => [], home: path.join(tmp, 'empty'), appData: path.join(tmp, 'empty'), localAppData: path.join(tmp, 'empty'),
+    programData: path.join(tmp, 'empty'), programFiles: path.join(tmp, 'empty'), programFilesX86: path.join(tmp, 'empty'),
+    desktop: path.join(tmp, 'empty'), downloads: path.join(tmp, 'empty'), documents: path.join(tmp, 'empty'),
+    extraRoots: [path.join(tmp, 'Engines')],
+  });
+  for (const [n, v] of [['Godot Engine', '4.2.2-stable'], ['Godot Engine', '4.4-beta1'], ['Unreal Engine', '5.6.1'], ['Unity', '2021.3.45f1']]) {
+    assert.ok(withExtra.find((i) => i.name === n && i.version === v && i.sources.includes('Search folder')), `search folder finds ${n} ${v}`);
+  }
+
   // Real machine: must not throw.
   if (process.platform === 'win32') {
     const real = await detectInstalled();

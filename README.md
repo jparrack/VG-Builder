@@ -24,6 +24,8 @@ A Windows desktop app that tracks the **assets** and the **tools** used in your 
   - Godot: portable exes in common folders and editor settings, plus Steam and Scoop installs
   - GameMaker and other engines, plus DCC, art, audio, IDE and VCS apps from installed programs and Steam libraries
 
+  Anything in a custom location can be added by hand: **Add manually** takes a program (.exe) or a folder and recognises Godot, Unreal, Unity, Blender and other known tools with their versions. A folder holding several versions adds them all. **Extra folders to search** makes every scan also look in your own folders (for example `D:\Engines\Godot`), so new versions put there are found automatically.
+
   Each tool in a project's Tools tab shows whether that exact version is installed on this PC, and the Overview flags a project engine version the PC doesn't have.
 - **Live updates**: the project folder is watched and rescanned when files change.
 

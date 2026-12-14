@@ -247,6 +247,16 @@ function identifyExe(dir, file) {
 // Find known executables under `dir`, `depth` folder levels deep.
 async function findExecutables(dir, depth, seen = new Set()) {
   const found = [];
+  // An Unreal install root: its editor exe is too deep to reach, so recognise the layout.
+  if (fs.existsSync(path.join(dir, 'Engine', 'Build', 'Build.version'))) {
+    const exe = path.join(dir, 'Engine', 'Binaries', 'Win64', 'UnrealEditor.exe');
+    if (!seen.has(dir.toLowerCase())) {
+      seen.add(dir.toLowerCase());
+      seen.add(exe.toLowerCase());
+      found.push({ name: 'Unreal Engine', category: 'Engine', version: '', path: dir, exe: fs.existsSync(exe) ? exe : '', detail: 'Unreal Engine install folder' });
+    }
+    return found;
+  }
   let ents;
   try {
     ents = await fsp.readdir(dir, { withFileTypes: true });

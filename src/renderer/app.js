@@ -333,8 +333,9 @@ async function scanInstalled() {
 
 function viewInstalledPage() {
   const inst = state.installed;
+  const scanned = inst && (inst.at || inst.items.length);
   const q = state.installedQ.trim().toLowerCase();
-  const items = inst ? inst.items.filter((i) => !q || [i.name, i.version, i.category, i.path, i.detail].join(' ').toLowerCase().includes(q)) : [];
+  const items = inst ? inst.items.filter((i) => !q || [i.name, i.version, i.category, i.path, i.exe, i.detail, i.notes].join(' ').toLowerCase().includes(q)) : [];
   const project = state.pid && state.meta;
   const inProject = (i) => project && state.meta.tools.some((t) => t.name.toLowerCase() === i.name.toLowerCase() && (t.version || '') === (i.version || ''));
   const addToProject = async (i) => {
@@ -350,35 +351,160 @@ function viewInstalledPage() {
 
   const top = h('div', { class: 'topbar' },
     h('h1', null, 'Installed engines & tools'),
-    h('span', { class: 'muted' }, inst ? `Scanned ${fmtDate(inst.at)}` : 'Not scanned yet'),
+    h('span', { class: 'muted' }, inst && inst.at ? `Scanned ${fmtDate(inst.at)}` : 'Not scanned yet'),
     h('div', { class: 'spacer' }),
-    h('input', { type: 'search', id: 'inst-search', placeholder: 'Filter…', style: 'width:220px', value: state.installedQ, oninput: (e) => {
+    h('input', { type: 'search', id: 'inst-search', placeholder: 'Filter…', style: 'width:200px', value: state.installedQ, oninput: (e) => {
       state.installedQ = e.target.value;
       renderMain();
       const s = $('#inst-search');
       s.focus();
       s.setSelectionRange(s.value.length, s.value.length);
     } }),
+    h('button', { class: 'btn', onclick: () => manualToolDialog() }, '+ Add manually'),
     h('button', { class: 'btn primary', disabled: state.installedScanning, onclick: scanInstalled }, state.installedScanning ? 'Scanning…' : 'Scan this PC'));
+
+  const searchDirs = (inst && inst.searchDirs) || [];
+  const searchPanel = h('div', { class: 'panel' },
+    h('div', { class: 'row', style: 'margin-bottom:6px' },
+      h('h3', { style: 'margin:0' }, 'Extra folders to search'),
+      h('div', { style: 'flex:none' }, h('button', { class: 'btn small', onclick: addSearchFolder }, '+ Add folder'))),
+    h('div', { class: 'muted', style: 'font-size:12px;margin-bottom:6px' }, 'Every scan also looks three levels deep in these folders. Useful when you keep engines somewhere custom, e.g. D:\\Engines\\Godot with one folder per version.'),
+    searchDirs.length
+      ? searchDirs.map((d) => h('div', { class: 'issue', style: 'cursor:default' }, h('span', { class: 'mono ellipsis', style: 'flex:1' }, d),
+        h('button', { class: 'btn small danger', onclick: async () => {
+          const v = await guard(() => api.installed.removeSearchDir(d));
+          if (v) { state.installed = v; render(); }
+        } }, 'Remove')))
+      : h('div', { class: 'muted', style: 'font-size:12px' }, 'None yet.'));
+
+  const row = (i) => h('tr', null,
+    h('td', null, h('strong', null, i.name), i.manual ? h('span', { class: 'pill', style: 'margin-left:6px' }, 'manual') : null,
+      i.detail && i.detail !== i.name ? h('div', { class: 'muted', style: 'font-size:11px' }, i.detail) : null,
+      i.notes ? h('div', { class: 'muted', style: 'font-size:11px' }, i.notes) : null),
+    h('td', { class: 'mono' }, i.version || '—'),
+    h('td', { class: 'muted' }, (i.sources || [i.source]).join(', ')),
+    h('td', { class: 'muted ellipsis', style: 'max-width:340px', title: i.exe || i.path || '' }, i.exe || i.path || ''),
+    h('td', { style: 'text-align:right;white-space:nowrap' },
+      i.exe || i.path ? h('button', { class: 'btn small', onclick: () => guard(() => api.installed.reveal(i.exe || i.path)) }, 'Show') : null, ' ',
+      i.manual ? [h('button', { class: 'btn small', onclick: () => manualToolDialog(i) }, 'Edit'), ' ',
+        h('button', { class: 'btn small danger', onclick: async () => {
+          if (!(await confirmBox('Remove tool', `Remove "${i.name}${i.version ? ' ' + i.version : ''}" from this PC's list? Nothing is deleted from disk.`, 'Remove'))) return;
+          const v = await guard(() => api.installed.removeManual(i.id));
+          if (v) { state.installed = v; render(); }
+        } }, 'Remove'), ' '] : null,
+      project ? (inProject(i) ? h('span', { class: 'pill ok' }, 'in project') : h('button', { class: 'btn small', onclick: () => addToProject(i) }, '+ Project')) : null));
+
   const content = h('div', { class: 'content' },
     h('p', { class: 'muted', style: 'margin-top:0' },
-      'Looks in installed programs, the Epic Games Launcher, Unity Hub, Steam libraries and common folders for portable engines (e.g. Godot). Nothing is changed or uploaded.',
-      project ? ` "Add" puts a tool into ${state.meta.name}.` : ''),
-    !inst ? h('div', { class: 'empty' }, state.installedScanning ? 'Scanning this PC…' : h('button', { class: 'btn primary', onclick: scanInstalled }, 'Scan this PC'))
-      : !items.length ? h('div', { class: 'empty' }, q ? 'Nothing matches the filter.' : 'No game engines or known tools found.')
+      'Looks in installed programs, the Epic Games Launcher, Unity Hub, Steam libraries and common folders for portable engines (e.g. Godot). Missing something? Use "Add manually" to point at its program or folder. Nothing is changed or uploaded.',
+      project ? ` "+ Project" puts a tool into ${state.meta.name}.` : ''),
+    !scanned ? h('div', { class: 'empty' }, state.installedScanning ? 'Scanning this PC…' : h('button', { class: 'btn primary', onclick: scanInstalled }, 'Scan this PC'))
+      : !items.length ? h('div', { class: 'empty' }, q ? 'Nothing matches the filter.' : 'No game engines or known tools found. Use "Add manually" for anything in a custom location.')
       : Object.entries(groups).map(([cat, list]) => h('div', { class: 'panel' },
         h('h3', null, `${cat} (${list.length})`),
         h('table', { class: 'list' },
           h('thead', null, h('tr', null, ['Name', 'Version', 'Found via', 'Location', ''].map((c) => h('th', null, c)))),
-          h('tbody', null, list.map((i) => h('tr', null,
-            h('td', null, h('strong', null, i.name), i.detail && i.detail !== i.name ? h('div', { class: 'muted', style: 'font-size:11px' }, i.detail) : null),
-            h('td', { class: 'mono' }, i.version || '—'),
-            h('td', { class: 'muted' }, (i.sources || [i.source]).join(', ')),
-            h('td', { class: 'muted ellipsis', style: 'max-width:340px', title: i.path || '' }, i.path || ''),
-            h('td', { style: 'text-align:right;white-space:nowrap' },
-              i.path ? h('button', { class: 'btn small', onclick: () => guard(() => api.installed.reveal(i.path)) }, 'Open folder') : null, ' ',
-              project ? (inProject(i) ? h('span', { class: 'pill ok' }, 'in project') : h('button', { class: 'btn small', onclick: () => addToProject(i) }, '+ Add')) : null))))))));
+          h('tbody', null, list.map(row))))),
+    searchPanel);
   return [top, content];
+}
+
+async function addSearchFolder() {
+  const dir = await guard(() => api.installed.pick('folder'));
+  if (!dir) return;
+  const v = await guard(() => api.installed.addSearchDir(dir));
+  if (!v) return;
+  state.installed = v;
+  toast('Folder added. Scanning…');
+  await scanInstalled();
+}
+
+// Add (or edit) a tool installed somewhere detection doesn't look.
+async function manualToolDialog(existing) {
+  const e = existing || {};
+  const known = (state.installed && state.installed.knownNames) || [];
+  const knownCats = (state.installed && state.installed.knownCategories) || {};
+  let found = []; // candidates from inspecting the chosen path
+  const name = h('input', { type: 'text', list: 'dl-known-tools', value: e.name || '', placeholder: 'e.g. Godot Engine', oninput: () => {
+    const c = knownCats[name.value];
+    if (c) cat.value = c;
+  } });
+  const cat = select(['Engine', 'Launcher', ...TOOL_CATEGORIES.filter((c) => c !== 'Engine')], e.category || 'Engine');
+  const ver = h('input', { type: 'text', value: e.version || '', placeholder: 'e.g. 4.3-stable' });
+  const loc = h('input', { type: 'text', value: e.exe || e.path || '', placeholder: 'D:\\Engines\\Godot\\Godot_v4.3-stable_win64.exe', onchange: () => {
+    const p = loc.value.trim().replace(/^"|"$/g, '');
+    if (p) inspect(p, !/\.exe$/i.test(p));
+  } });
+  const notes = h('input', { type: 'text', value: e.notes || '', placeholder: 'Optional, e.g. "custom build with C# support"' });
+  const watch = h('input', { type: 'checkbox' });
+  const watchRow = h('label', { class: 'check', style: 'display:none' }, watch, 'Also search this folder on every scan, so new versions put there are found automatically');
+  const status = h('div', { class: 'muted', style: 'font-size:12px;min-height:18px;margin:-4px 0 10px' });
+  const picks = h('div');
+
+  const applyCandidate = (c) => {
+    if (c.name) name.value = c.name;
+    if (c.category) cat.value = c.category;
+    ver.value = c.version || '';
+    loc.value = c.exe || c.path || loc.value;
+  };
+  async function inspect(p, isFolder) {
+    loc.value = p;
+    watchRow.style.display = isFolder ? '' : 'none';
+    status.textContent = 'Looking…';
+    picks.replaceChildren();
+    const r = await guard(() => api.installed.inspect(p));
+    found = (r || []).filter((c) => c.name);
+    if (!found.length) {
+      status.textContent = isFolder ? 'No known tool found in that folder. Fill in the details below.' : 'Not a program this app recognises. Fill in the name and version below.';
+      if (r && r[0]) applyCandidate(r[0]);
+      return;
+    }
+    if (found.length === 1) {
+      applyCandidate(found[0]);
+      status.textContent = `Recognised: ${found[0].name}${found[0].version ? ' ' + found[0].version : ''}. Check the details below.`;
+      return;
+    }
+    status.textContent = `Found ${found.length} tools in that folder. Tick the ones to add:`;
+    picks.replaceChildren(h('div', { class: 'tool-checks', style: 'margin-bottom:10px' }, found.map((c, idx) => {
+      c._cb = h('input', { type: 'checkbox', checked: true });
+      return h('label', { class: 'check', title: c.exe || c.path }, c._cb, `${c.name} ${c.version || ''}`.trim(), h('span', { class: 'muted ellipsis', style: 'font-size:11px' }, c.detail || ''));
+    })));
+  }
+
+  const body = h('div', null,
+    h('p', { class: 'muted', style: 'margin-top:0' }, 'Point at the tool\'s program (.exe) or the folder it lives in. Godot, Unreal, Unity, Blender and other known tools are recognised, with their version where possible.'),
+    field('Location', loc),
+    h('div', { class: 'row', style: 'margin:-4px 0 10px' },
+      h('button', { class: 'btn small', onclick: async () => { const p = await guard(() => api.installed.pick('file')); if (p) inspect(p, false); } }, 'Choose program…'),
+      h('button', { class: 'btn small', onclick: async () => { const p = await guard(() => api.installed.pick('folder')); if (p) inspect(p, true); } }, 'Choose folder…'),
+      h('div', { style: 'flex:2' })),
+    status, picks, watchRow,
+    field('Name', name), datalist('dl-known-tools', known),
+    h('div', { class: 'row' }, field('Category', cat), field('Version', ver)),
+    field('Notes', notes));
+
+  const r = await modal({ title: existing ? `Edit ${e.name}` : 'Add a tool manually', body, actions: [
+    { label: 'Cancel', value: null },
+    { label: existing ? 'Save' : 'Add', primary: true, onClick: () => {
+      const multi = found.length > 1 ? found.filter((c) => c._cb.checked) : null;
+      if (multi && !multi.length) { toast('Tick at least one tool.', true); return false; }
+      if (!multi && !name.value.trim()) { toast('Give the tool a name.', true); return false; }
+      const p = loc.value.trim().replace(/^"|"$/g, '');
+      const isExe = /\.exe$/i.test(p);
+      const entries = multi
+        ? multi.map((c) => ({ name: c.name, category: c.category, version: c.version, path: c.path, exe: c.exe, notes: notes.value }))
+        : [{ id: e.id, name: name.value, category: cat.value, version: ver.value, path: isExe ? p.replace(/[\\/][^\\/]+$/, '') : p, exe: isExe ? p : '', notes: notes.value }];
+      return { entries, watchDir: watch.checked && watchRow.style.display !== 'none' ? p : null };
+    } }] });
+  if (!r) return;
+  let view;
+  for (const entry of r.entries) view = (await guard(() => api.installed.saveManual(entry))) || view;
+  if (r.watchDir) view = (await guard(() => api.installed.addSearchDir(r.watchDir))) || view;
+  if (view) {
+    state.installed = view;
+    render();
+    toast(existing ? 'Saved' : `Added ${r.entries.length} tool(s)`);
+  }
 }
 
 const VIEWS = [['overview', 'Overview'], ['assets', 'Assets'], ['tools', 'Tools'], ['credits', 'Credits & Licenses'], ['activity', 'Activity'], ['settings', 'Settings']];
@@ -1101,7 +1227,7 @@ api.onProjectChanged(onDiskChange);
     state.appInfo = await api.appInfo();
   });
   // First run (or a new PC): find installed engines in the background.
-  if (!state.installed) scanInstalled();
+  if (!state.installed || !state.installed.at) scanInstalled();
   if (state.projects[0]) return openProject(state.projects[0].id);
   render();
 })();
