@@ -1067,7 +1067,7 @@ function assetToolbar() {
     search,
     select({ '': 'All types', ...Object.fromEntries(Object.entries(CATEGORIES).map(([k, v]) => [k, v.label])) }, f.cat, { onchange: set('cat') }),
     select({ '': 'Any status', '-': 'No status', ...Object.fromEntries(Object.entries(STATUSES).filter(([k]) => k).map(([k, v]) => [k, v.label])) }, f.status, { onchange: set('status') }),
-    select({ '': 'Any source', thirdparty: 'All third-party', '-': 'Unspecified', ...Object.fromEntries(Object.entries(ORIGINS).filter(([k]) => k)) }, f.origin, { onchange: set('origin') }),
+    select({ '': 'Any origin', thirdparty: 'All third-party', '-': 'Unspecified', ...Object.fromEntries(Object.entries(ORIGINS).filter(([k]) => k)) }, f.origin, { onchange: set('origin') }),
     select({ '': 'Any tag', ...Object.fromEntries(allTags().map((t) => [t, '#' + t])) }, f.tag, { onchange: set('tag') }),
     select({ '': 'All items', tracked: 'With metadata', external: 'External only', missing: 'Missing files', issues: 'Has issues' }, f.only, { onchange: set('only') }),
     h('div', { class: 'spacer' }),
@@ -1158,7 +1158,8 @@ function viewAssets() {
     return [
       it.kind === 'missing' ? h('span', { class: 'pill bad' }, 'missing') : null,
       it.kind === 'external' ? h('span', { class: 'pill' }, 'external') : null,
-      THIRD_PARTY.has(m.origin) ? h('span', { class: 'pill ' + (m.license ? 'ok' : 'warn') }, m.license ? '3rd-party' : 'no license') : null,
+      // Neutral: third-party isn't good or bad, only a missing license is a problem.
+      THIRD_PARTY.has(m.origin) ? h('span', { class: 'pill' + (m.license ? '' : ' warn'), title: m.license ? `Third-party, ${m.license}` : 'Third-party, no license recorded' }, m.license ? '3rd-party' : 'no license') : null,
     ];
   };
   const statusDot = (m) => (m.status ? h('span', { class: 'status-dot', title: STATUSES[m.status] ? STATUSES[m.status].label : m.status, style: `background:${(STATUSES[m.status] || STATUSES['']).color}` }) : null);
@@ -1174,12 +1175,12 @@ function viewAssets() {
     }));
   } else {
     body = h('table', { class: 'list' },
-      h('thead', null, h('tr', null, ['Name', 'Folder', 'Type', 'Status', 'Source', 'Tags', 'Size', 'Modified'].map((c) => h('th', null, c)))),
+      h('thead', null, h('tr', null, ['Name', 'Folder', 'Type', 'Status', 'Origin', 'Tags', 'Size', 'Modified'].map((c) => h('th', null, c)))),
       h('tbody', null, shown.map((it) => {
         const m = itemMetaOf(it);
         const dir = it.rel.includes('/') ? it.rel.slice(0, it.rel.lastIndexOf('/')) : '';
         return h('tr', { class: 'clickable' + (state.selected.has(it.key) ? ' selected' : ''), onclick: (e) => onItemClick(e, items, it), ondblclick: () => it.kind === 'file' && guard(() => api.shell.open(state.pid, it.rel)) },
-          h('td', null, h('div', { class: 'row', style: 'gap:6px' }, statusDot(m), h('span', null, it.name), flags(it))),
+          h('td', null, h('div', { class: 'name-cell' }, statusDot(m), h('span', null, it.name), flags(it))),
           h('td', { class: 'muted ellipsis', style: 'max-width:240px' }, dir),
           h('td', null, (CATEGORIES[it.category] || CATEGORIES.other).label),
           h('td', null, m.status ? (STATUSES[m.status] || { label: m.status }).label : ''),
@@ -1279,8 +1280,8 @@ function singleDetail(item) {
       item.kind === 'external' ? [h('dt', null, 'Added'), h('dd', null, fmtDate(item.ext_.createdAt))] : null),
     field('Status', select(STATUSES, m.status || '', { onchange: (e) => save({ status: e.target.value }) })),
     field('Tags', tagEditor(m.tags || [], (t) => save({ addTags: [t] }), (t) => save({ removeTags: [t] }))),
-    h('div', { class: 'section-h' }, 'Source & license'),
-    field('Source', select(ORIGINS, m.origin || '', { onchange: (e) => save({ origin: e.target.value }) })),
+    h('div', { class: 'section-h' }, 'Origin & license'),
+    field('Origin', select(ORIGINS, m.origin || '', { onchange: (e) => save({ origin: e.target.value }) })),
     txt('author', 'Author / creator', { placeholder: 'Who made it' }),
     field('License', h('input', { type: 'text', list: 'dl-lic', value: m.license || '', placeholder: 'e.g. CC BY 4.0, Marketplace license', onchange: (e) => save({ license: e.target.value }) })),
     datalist('dl-lic', LICENSE_SUGGESTIONS),
@@ -1302,8 +1303,8 @@ function batchDetail(items) {
     field('Set status', select({ '__': '— leave unchanged —', ...STATUSES }, '__', { onchange: (e) => e.target.value !== '__' && save({ status: e.target.value }) })),
     field('Add tag', tagEditor([], (t) => save({ addTags: [t] }))),
     field('Remove tag', select({ '': '—', ...Object.fromEntries(allTags().map((t) => [t, '#' + t])) }, '', { onchange: (e) => e.target.value && save({ removeTags: [e.target.value] }) })),
-    h('div', { class: 'section-h' }, 'Source & license'),
-    field('Set source', select({ '__': '— leave unchanged —', ...ORIGINS }, '__', { onchange: (e) => e.target.value !== '__' && save({ origin: e.target.value }) })),
+    h('div', { class: 'section-h' }, 'Origin & license'),
+    field('Set origin', select({ '__': '— leave unchanged —', ...ORIGINS }, '__', { onchange: (e) => e.target.value !== '__' && save({ origin: e.target.value }) })),
     field('Set author', h('input', { type: 'text', placeholder: 'Applies on Enter', onkeydown: (e) => e.key === 'Enter' && save({ author: e.target.value }) })),
     field('Set license', h('input', { type: 'text', list: 'dl-lic', placeholder: 'Applies on Enter', onkeydown: (e) => e.key === 'Enter' && save({ license: e.target.value }) })),
     datalist('dl-lic', LICENSE_SUGGESTIONS),
@@ -1323,7 +1324,7 @@ async function externalDialog(existing) {
   const url = h('input', { type: 'url', value: x.sourceUrl || '', placeholder: 'https://' });
   const body = h('div', null,
     h('p', { class: 'muted', style: 'margin-top:0' }, 'Track an asset that isn\'t a file in this folder: a marketplace pack, a cloud library item, music licensed separately, and so on.'),
-    field('Name', name), h('div', { class: 'row' }, field('Type', cat), field('Source', origin)),
+    field('Name', name), h('div', { class: 'row' }, field('Type', cat), field('Origin', origin)),
     h('div', { class: 'row' }, field('Author', author), field('License', lic)), datalist('dl-lic2', LICENSE_SUGGESTIONS),
     field('Source URL', url));
   const r = await modal({ title: existing ? 'Edit external asset' : 'Add external asset', body, actions: [
@@ -1405,7 +1406,7 @@ function toolDetail() {
       h('dt', null, 'Cost'), h('dd', null, t.cost || '—'),
       h('dt', null, 'Used for'), h('dd', null, t.usedFor || '—'),
       h('dt', null, 'Added'), h('dd', null, fmtDate(t.addedAt)),
-      h('dt', null, 'Source'), h('dd', null, t.source === 'detected' ? 'Auto-detected' : 'Added manually')),
+      h('dt', null, 'How added'), h('dd', null, t.source === 'detected' ? 'Auto-detected' : 'Added manually')),
     t.notes ? [h('div', { class: 'section-h' }, 'Notes'), h('p', { style: 'white-space:pre-wrap' }, t.notes)] : null,
     h('div', { class: 'section-h' }, `Assets made with ${t.name} (${linked.length})`),
     linked.length ? linked.slice(0, 200).map((l) => h('div', { class: 'issue', onclick: () => { state.view = 'assets'; state.filters = { q: '', cat: '', status: '', origin: '', tag: '', only: '' }; select1(l.key); } }, h('span', { class: 'ellipsis' }, l.label)))
@@ -1523,7 +1524,7 @@ const csvCell = (v) => {
 };
 function assetsCsv() {
   const toolName = new Map(state.meta.tools.map((t) => [t.id, t.name]));
-  const rows = [['name', 'path', 'type', 'kind', 'status', 'source', 'author', 'license', 'source_url', 'attribution_required', 'tags', 'made_with', 'notes']];
+  const rows = [['name', 'path', 'type', 'kind', 'status', 'origin', 'author', 'license', 'source_url', 'attribution_required', 'tags', 'made_with', 'notes']];
   for (const it of buildItems()) {
     const m = itemMetaOf(it);
     if (!Object.keys(m).length && it.kind === 'file') continue;
@@ -2128,13 +2129,17 @@ function renderMarkdown(src) {
       const ordered = /^\s*\d+[.)]\s+/.test(line);
       const list = h(ordered ? 'ol' : 'ul');
       while (i < lines.length && /^\s*([-*+]|\d+[.)])\s+/.test(lines[i])) {
-        const text = lines[i++].replace(/^\s*([-*+]|\d+[.)])\s+/, '');
+        const raw = lines[i++];
+        const num = (raw.match(/^\s*(\d+)[.)]/) || [])[1];
+        const text = raw.replace(/^\s*([-*+]|\d+[.)])\s+/, '');
         const cb = text.match(/^\[( |x|X)\]\s*(.*)$/);
+        // Template placeholders ("1. ", "- ", "- [ ] ") have no text yet: leave them out.
+        if (!(cb ? cb[2] : text).trim()) continue;
         list.append(cb
           ? h('li', { class: 'md-check' }, h('input', { type: 'checkbox', checked: cb[1] !== ' ', disabled: true }), ' ', inlineMd(cb[2]))
-          : h('li', null, inlineMd(text)));
+          : h('li', { value: ordered && num ? num : null }, inlineMd(text)));
       }
-      out.append(list);
+      if (list.children.length) out.append(list);
       continue;
     }
     para.push(line);

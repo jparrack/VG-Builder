@@ -13,12 +13,12 @@ A Windows desktop app that tracks the **assets** and the **tools** used in your 
   - Keyboard: Ctrl+] / Ctrl+[ indent and outdent lines, and Ctrl+Z / Ctrl+Y undo and redo per section. Tab moves to the next control.
   - Saves automatically to `.vgbuilder/gdd.json`. Copy it, or export it as a `.md` file.
   - With a shared folder, it picks up another PC's save while it's open. If you have unsaved edits, it asks first.
-- **Asset browser**: grid and list views, image thumbnails, audio and video previews, search, and filters (type, status, source, tag, issues). Ctrl/Shift-click selects several items for batch edits.
+- **Asset browser**: grid and list views, image thumbnails, audio and video previews, search, and filters (type, status, origin, tag, issues). Ctrl/Shift-click selects several items for batch edits.
   - Art comes first: images, models, materials and audio lead the list, and code, config and docs are hidden until you click "Show code & doc files" (any search or filter shows them too). Sort by art first, folder, name or recently changed.
   - Source files the app can't draw (`.aseprite`, `.kra`, `.psd`, `.blend`…) show the image exported from them: same name (`sky_bg.kra` → `sky_bg.png`) or a name that starts with it (`hero.aseprite` → `hero_run.png`).
 - **Asset metadata**:
   - status (WIP, review, approved, final, placeholder, deprecated) and tags
-  - source (original, purchased, free, licensed, commissioned, AI-generated), author, license and source URL, plus an attribution flag
+  - origin (original, purchased, free, licensed, commissioned, AI-generated), author, license and source URL, plus an attribution flag
   - "made with" links to the project's tools, and notes
 - **External assets**: track things that aren't files in the folder, such as marketplace packs or separately licensed music.
 - **Tool tracker**: name, category, version, license, cost, what it was used for, and how many assets were made with it. A shared tool library autocompletes across projects.

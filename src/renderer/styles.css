@@ -193,6 +193,8 @@ input[type=checkbox] { accent-color: var(--signal); }
 table.list { width: 100%; border-collapse: collapse; }
 table.list th { text-align: left; font-weight: 600; color: var(--muted); font-size: 12px; padding: 7px 8px; border-bottom: 1px solid var(--line); position: sticky; top: -20px; background: var(--bg); }
 table.list td { padding: 7px 8px; border-bottom: 1px solid var(--row-line); vertical-align: middle; }
+table.list .name-cell { display: flex; align-items: center; gap: 6px; } /* badges keep their natural width */
+table.list .name-cell .pill { flex: none; }
 table.list tr.clickable { cursor: pointer; }
 table.list tr.clickable:hover td { background: var(--panel); }
 table.list tr.selected td { background: var(--selected-row); }
