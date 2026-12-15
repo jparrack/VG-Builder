@@ -117,24 +117,62 @@ function modal({ title, body, actions, wide }) {
       resolve(v);
     };
     const onKey = (e) => {
-      if (e.key === 'Escape' && root.lastElementChild === backdrop) close(null);
+      if (root.lastElementChild !== backdrop) return;
+      if (e.key === 'Escape') close(null);
+      // Enter in a one-line field submits, unless the field opts out.
+      else if (e.key === 'Enter' && !e.shiftKey && primary && e.target.matches('input[type=text], input[type=url], input[type=search]') && !e.target.dataset.noEnter) {
+        e.preventDefault();
+        primary.click();
+      }
     };
-    const footer = h('footer', null, (actions || [{ label: 'Close', value: null }]).map((a) =>
-      h('button', { class: 'btn' + (a.primary ? ' primary' : '') + (a.danger ? ' danger' : ''), onclick: async () => {
+    let primary = null;
+    let busy = false;
+    const footer = h('footer', null, (actions || [{ label: 'Close', value: null }]).map((a) => {
+      const btn = h('button', { class: 'btn' + (a.primary ? ' primary' : '') + (a.danger ? ' danger' : ''), onclick: async () => {
+        if (busy) return;
         if (a.onClick) {
+          busy = true;
           const r = await a.onClick();
+          busy = false;
           if (r === false) return;
           close(r === undefined ? a.value : r);
         } else close(a.value);
-      } }, a.label)));
-    const backdrop = h('div', { class: 'modal-backdrop', onmousedown: (e) => e.target === backdrop && close(null) },
-      h('div', { class: 'modal' + (wide ? ' wide' : '') }, h('header', null, title), h('div', { class: 'body' }, body), footer));
+      } }, a.label);
+      if (a.primary) primary = btn;
+      return btn;
+    }));
+    // A click outside closes the dialog, unless it holds typed input that
+    // would be lost: then only Cancel or Escape close it.
+    const hasTyping = () => !!backdrop.querySelector('input:not([type=checkbox]):not([type=radio]), textarea');
+    const backdrop = h('div', { class: 'modal-backdrop', onmousedown: (e) => e.target === backdrop && !hasTyping() && close(null) },
+      h('div', { class: 'modal' + (wide ? ' wide' : ''), role: 'dialog', 'aria-modal': 'true', 'aria-label': title }, h('header', null, title), h('div', { class: 'body' }, body), footer));
     root.append(backdrop);
     document.addEventListener('keydown', onKey);
     const first = backdrop.querySelector('input, select, textarea');
     if (first) first.focus();
   });
 }
+// Show a problem next to the field it concerns. Returns false, so a dialog
+// action can `return fieldError(...)` to stay open. Cleared on the next edit.
+function fieldError(el, msg) {
+  const host = el.closest('label.field') || el.parentElement;
+  let err = host.querySelector(':scope > .field-error');
+  if (!err) {
+    err = h('div', { class: 'field-error', role: 'alert' });
+    host.append(err);
+  }
+  err.textContent = msg;
+  el.classList.add('invalid');
+  el.setAttribute('aria-invalid', 'true');
+  if (typeof el.focus === 'function') el.focus();
+  el.addEventListener('input', () => {
+    err.remove();
+    el.classList.remove('invalid');
+    el.removeAttribute('aria-invalid');
+  }, { once: true });
+  return false;
+}
+
 const confirmBox = (title, text, label = 'Confirm') =>
   modal({ title, body: typeof text === 'string' ? h('p', null, text) : text, actions: [{ label: 'Cancel', value: false }, { label, value: true, primary: true, danger: true }] });
 
@@ -510,9 +548,9 @@ async function restoreDialog() {
     { label: 'Cancel', value: null },
     { label: 'Restore', primary: true, onClick: () => {
       const projects = [...checks].filter(([, cb]) => cb.checked).map(([id]) => ({ id, root: roots[id] }));
-      if (!projects.length && !appCb.checked) { toast('Tick something to restore.', true); return false; }
+      if (!projects.length && !appCb.checked) return fieldError(detail, 'Tick what to restore.');
       const missing = projects.find((p) => !onPc.has(p.id) && !p.root);
-      if (missing) { toast('Choose a folder for each project that is not on this PC.', true); return false; }
+      if (missing) return fieldError(detail, 'Choose a folder for each ticked project that is not on this PC.');
       return { app: appCb.checked, projects };
     } }] });
   if (!r) return;
@@ -671,7 +709,7 @@ async function manualToolDialog(existing) {
   } });
   const cat = select(['Engine', 'Launcher', ...TOOL_CATEGORIES.filter((c) => c !== 'Engine')], e.category || 'Engine');
   const ver = h('input', { type: 'text', value: e.version || '', placeholder: 'e.g. 4.3-stable' });
-  const loc = h('input', { type: 'text', value: e.exe || e.path || '', placeholder: 'D:\\Engines\\Godot\\Godot_v4.3-stable_win64.exe', onchange: () => {
+  const loc = h('input', { type: 'text', 'data-no-enter': '1', value: e.exe || e.path || '', placeholder: 'D:\\Engines\\Godot\\Godot_v4.3-stable_win64.exe', onchange: () => {
     const p = loc.value.trim().replace(/^"|"$/g, '');
     if (p) inspect(p, !/\.exe$/i.test(p));
   } });
@@ -727,8 +765,8 @@ async function manualToolDialog(existing) {
     { label: 'Cancel', value: null },
     { label: existing ? 'Save' : 'Add', primary: true, onClick: () => {
       const multi = found.length > 1 ? found.filter((c) => c._cb.checked) : null;
-      if (multi && !multi.length) { toast('Tick at least one tool.', true); return false; }
-      if (!multi && !name.value.trim()) { toast('Give the tool a name.', true); return false; }
+      if (multi && !multi.length) return fieldError(picks.firstElementChild, 'Tick at least one tool to add.');
+      if (!multi && !name.value.trim()) return fieldError(name, 'Enter the tool\'s name.');
       const p = loc.value.trim().replace(/^"|"$/g, '');
       const isExe = /\.exe$/i.test(p);
       const entries = multi
@@ -824,6 +862,17 @@ function viewOverview() {
   const toolIssues = state.meta.tools.filter((t) => !t.license);
   const missingEngines = state.meta.tools.filter((t) => t.category === 'Engine' && installStatus(t) && !installStatus(t).ok);
   const issueCount = issues.length + toolIssues.length + missingEngines.length;
+  // Only asset issues: the filtered asset list shows exactly these. Mixed
+  // kinds: point at the Issues panel here, which lists all of them.
+  const showIssues = () => {
+    if (!toolIssues.length && !missingEngines.length) return goAssets({ only: 'issues' });
+    const panel = $('#issues-panel');
+    if (!panel) return;
+    panel.scrollIntoView({ block: 'nearest', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+    panel.classList.remove('flash');
+    void panel.offsetWidth; // restart the highlight
+    panel.classList.add('flash');
+  };
 
   return [
     state.meta.description ? h('p', { class: 'muted', style: 'margin-top:0' }, state.meta.description) : null,
@@ -832,7 +881,7 @@ function viewOverview() {
       card(tracked.length.toLocaleString(), 'Assets with metadata', () => goAssets({ only: 'tracked' })),
       card(third.length.toLocaleString(), 'Third-party assets', () => goAssets({ origin: 'thirdparty' })),
       card(state.meta.tools.length, 'Tools tracked', () => { state.view = 'tools'; render(); }),
-      card(issueCount, 'Issues to resolve', () => goAssets({ only: 'issues' }), issueCount > 0)),
+      card(issueCount, 'Issues to resolve', issueCount ? showIssues : null, issueCount > 0)),
     h('div', { class: 'two-col' },
       h('div', null,
         h('div', { class: 'panel' }, h('h3', null, 'Files by type'),
@@ -846,7 +895,7 @@ function viewOverview() {
               h('span', null, STATUSES[s] ? STATUSES[s].label : s), h('div', { class: 'bar' }, h('div', { style: `width:${(n / stMax) * 100}%;background:${(STATUSES[s] || STATUSES['']).color}` })), h('span', { class: 'muted' }, n))),
           tracked.length ? null : h('div', { class: 'muted' }, 'Select assets in the Assets tab to set their status, tags and source.'))),
       h('div', null,
-        h('div', { class: 'panel' }, h('h3', null, 'Issues'),
+        h('div', { class: 'panel', id: 'issues-panel' }, h('h3', null, 'Issues'),
           issues.slice(0, 12).map((i) => {
             const m = itemMetaOf(i);
             const why = i.kind === 'missing' ? 'File missing' : THIRD_PARTY.has(m.origin) && !m.license ? 'Third-party, no license recorded' : 'Attribution required, no author';
@@ -857,7 +906,7 @@ function viewOverview() {
             h('span', { class: 'pill warn' }, 'Engine not on this PC'), h('span', null, `${t.name} ${installStatus(t).text}`))),
           toolIssues.slice(0, 6).map((t) => h('div', { class: 'issue', onclick: () => { state.view = 'tools'; state.toolSel = t.id; render(); } },
             h('span', { class: 'pill warn' }, 'Tool has no license recorded'), h('span', null, t.name))),
-          issues.length > 12 ? h('div', { class: 'muted', style: 'padding-top:6px' }, `+${issues.length - 12} more`) : null,
+          issues.length > 12 ? h('button', { class: 'linklike', style: 'margin-top:8px', onclick: () => goAssets({ only: 'issues' }) }, `Show all ${issues.length} asset issues`) : null,
           issues.length + toolIssues.length + missingEngines.length ? null : h('div', { class: 'muted' }, 'Nothing to fix.')),
         h('div', { class: 'panel' }, h('h3', null, 'Recent activity'),
           state.meta.activity.slice(0, 8).map((a) => h('div', { class: 'activity-item' }, h('time', null, fmtDate(a.at)), h('span', null, a.text)))))),
@@ -1112,7 +1161,7 @@ async function externalDialog(existing) {
   const r = await modal({ title: existing ? 'Edit external asset' : 'Add external asset', body, actions: [
     { label: 'Cancel', value: null },
     { label: existing ? 'Save' : 'Add', primary: true, onClick: () => {
-      if (!name.value.trim()) { toast('Give it a name.', true); return false; }
+      if (!name.value.trim()) return fieldError(name, 'Enter a name, such as the pack or track title.');
       return { ...x, name: name.value, category: cat.value, origin: origin.value, author: author.value, license: lic.value, sourceUrl: url.value };
     } }] });
   if (!r) return;
@@ -1221,7 +1270,7 @@ async function toolDialog(existing) {
   const r = await modal({ title: existing ? `Edit ${t.name}` : 'Add tool', body, actions: [
     { label: 'Cancel', value: null },
     { label: existing ? 'Save' : 'Add', primary: true, onClick: () => {
-      if (!name.value.trim()) { toast('Give the tool a name.', true); return false; }
+      if (!name.value.trim()) return fieldError(name, 'Enter the tool\'s name.');
       return { id: t.id, name: name.value, category: cat.value, version: ver.value, license: lic.value, cost: cost.value, url: url.value, usedFor: usedFor.value, notes: notes.value };
     } }] });
   if (!r) return;
@@ -1229,8 +1278,9 @@ async function toolDialog(existing) {
   if (meta) state.library = await api.tools.library();
 }
 
-async function detectDialog() {
-  const found = await guard(() => api.tools.detect(state.pid));
+// found: results already detected (e.g. right after adding a project).
+async function detectDialog(found, intro) {
+  if (!Array.isArray(found)) found = await guard(() => api.tools.detect(state.pid));
   if (!found) return;
   if (!found.length) return toast('No tools detected from the project files.');
   const checks = new Map();
@@ -1241,7 +1291,7 @@ async function detectDialog() {
       checks.set(i, cb);
       return h('tr', null, h('td', null, cb), h('td', null, t.name, t.alreadyTracked ? h('span', { class: 'pill ok', style: 'margin-left:6px' }, 'tracked') : null), h('td', null, t.category), h('td', { class: 'mono' }, t.version), h('td', { class: 'muted', style: 'font-size:12px' }, t.evidence));
     })));
-  const picked = await modal({ title: `Detected ${found.length} tool(s)`, wide: true, body, actions: [
+  const picked = await modal({ title: `Detected ${found.length} tool(s)`, wide: true, body: intro ? h('div', null, h('p', { class: 'muted', style: 'margin-top:0' }, intro), body) : body, actions: [
     { label: 'Cancel', value: null },
     { label: 'Add selected', primary: true, onClick: () => found.filter((t, i) => checks.get(i).checked && !t.alreadyTracked) }] });
   if (!picked || !picked.length) return;
@@ -1253,6 +1303,10 @@ async function detectDialog() {
   if (meta) {
     state.library = await api.tools.library();
     toast(`Added ${picked.length} tool(s)`);
+    if (intro) {
+      state.view = 'tools';
+      render();
+    }
   }
 }
 
@@ -1397,6 +1451,7 @@ async function addProjectDialog() {
     if (!p) return;
     root = p;
     rootLabel.textContent = p;
+    pick.dispatchEvent(new Event('input')); // clears a "choose the folder" error
     if (!name.value) name.value = p.split(/[\\/]/).filter(Boolean).pop();
   } }, 'Choose folder…');
   const body = h('div', null,
@@ -1407,7 +1462,7 @@ async function addProjectDialog() {
   const r = await modal({ title: 'Add project', body, actions: [
     { label: 'Cancel', value: null },
     { label: 'Add project', primary: true, onClick: () => {
-      if (!root) { toast('Choose a folder first.', true); return false; }
+      if (!root) return fieldError(pick, 'Choose the project\'s folder.');
       return { root, name: name.value, engine: engine.value, description: desc.value, linkId: link && link.value ? link.value : undefined };
     } }] });
   if (!r) return;
@@ -1427,7 +1482,7 @@ async function addProjectDialog() {
         await refreshProjects();
         render();
       }
-      toast(`${found.length} tool(s) detected: review them in the Tools tab.`);
+      await detectDialog(found, `VG Builder found these in ${state.meta.name}'s files. Untick anything that isn't used, then add the rest to the project's tools.`);
     }
   }
 }
@@ -1825,7 +1880,7 @@ document.addEventListener('keydown', (e) => {
     $('#search') && $('#search').focus();
   } else if (e.ctrlKey && e.key.toLowerCase() === 'a' && state.view === 'assets' && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) {
     e.preventDefault();
-    state.selected = new Set(filteredItems().slice(0, state.limit).map((i) => i.key));
+    state.selected = new Set(filteredItems().map((i) => i.key)); // every match, loaded or not
     render();
   } else if (e.key === 'Escape' && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) {
     state.selected.clear();

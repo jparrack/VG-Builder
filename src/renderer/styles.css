@@ -330,3 +330,16 @@ textarea.gdd-body { flex: 1; min-height: 200px; resize: none; font: 15px/1.7 var
 .restore-row { display: flex; align-items: center; gap: 8px; padding: 6px 0; border-bottom: 1px solid var(--row-line); }
 .restore-row .mono { max-width: 260px; }
 .restore-row .btn { flex: none; }
+
+/* inline form errors */
+.field-error { color: var(--bad); font-size: 12px; margin-top: 4px; }
+.invalid, input.invalid:focus { border-color: var(--bad); }
+.linklike { border: 0; background: none; padding: 0; color: var(--accent); cursor: pointer; font-size: 12px; text-decoration: underline; text-underline-offset: 2px; }
+.linklike:hover { color: var(--strong); }
+@media (prefers-reduced-motion: no-preference) {
+  .panel.flash { animation: flash 1.4s ease-out; }
+}
+@keyframes flash { 0%, 40% { box-shadow: 0 0 0 2px var(--signal); } 100% { box-shadow: 0 0 0 2px transparent; } }
+@media (prefers-reduced-motion: reduce) {
+  .panel.flash { box-shadow: 0 0 0 2px var(--signal); }
+}
