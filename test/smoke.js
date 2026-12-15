@@ -72,16 +72,18 @@ const { scanProject, detectTools } = require('../src/scanner');
   assert.equal((await store2.getProject(id2)).name, 'My Game');
 
   // App preferences: defaults, validation, persistence.
-  assert.deepEqual(store2.config.prefs, { theme: 'dark', zoom: 1 });
+  assert.deepEqual(store2.config.prefs, { theme: 'dark', zoom: 1, autoUpdate: true });
   await store2.setPrefs({ theme: 'light', zoom: 1.25 });
   await store2.setPrefs({ theme: 'neon', zoom: 7 }); // invalid values are ignored
-  assert.deepEqual(store2.config.prefs, { theme: 'light', zoom: 1.25 });
-  await store2.setPrefs({ zoom: 0.9 }); // a partial patch keeps the other setting
-  assert.deepEqual(store2.config.prefs, { theme: 'light', zoom: 0.9 });
-  await store2.setPrefs({ theme: 'system', zoom: 1.1 });
+  assert.deepEqual(store2.config.prefs, { theme: 'light', zoom: 1.25, autoUpdate: true });
+  await store2.setPrefs({ zoom: 0.9 }); // a partial patch keeps the other settings
+  assert.deepEqual(store2.config.prefs, { theme: 'light', zoom: 0.9, autoUpdate: true });
+  await store2.setPrefs({ autoUpdate: 'yes' }); // not a boolean: ignored
+  assert.equal(store2.config.prefs.autoUpdate, true);
+  await store2.setPrefs({ theme: 'system', zoom: 1.1, autoUpdate: false });
   const store3 = new Store(path.join(tmp, 'userdata2'));
   await store3.init();
-  assert.deepEqual(store3.config.prefs, { theme: 'system', zoom: 1.1 });
+  assert.deepEqual(store3.config.prefs, { theme: 'system', zoom: 1.1, autoUpdate: false });
 
   fs.rmSync(tmp, { recursive: true, force: true });
   console.log('smoke test passed');

@@ -26,6 +26,8 @@ function installedView() {
 }
 const installer = require('./installer');
 const backup = require('./backup');
+const { Updater } = require('./updater');
+let updater;
 
 const send = (channel, ...args) => win && !win.isDestroyed() && win.webContents.send(channel, ...args);
 const sendStatus = () => send('storage-status', store.storageStatus());
@@ -304,7 +306,15 @@ const handlers = {
   'prefs:set': async (patch) => {
     const prefs = await store.setPrefs(patch);
     applyPrefs();
+    if (patch && patch.autoUpdate === true) updater.maybeCheck();
     return prefs;
+  },
+  'update:status': () => updater.status(),
+  'update:check': () => updater.check(),
+  'update:install': () => updater.install(),
+  'update:notes': () => {
+    const st = updater.status();
+    return shell.openExternal((st.latest && st.latest.notesUrl) || st.releasesPage);
   },
   'app:info': () => ({ version: app.getVersion(), portable: installer.isPortableBuild(), installed: installer.isInstalledCopy(), installDir: installer.installDir() }),
 };
@@ -400,5 +410,13 @@ app.whenReady().then(async () => {
   if (!process.argv.includes('--devtools')) Menu.setApplicationMenu(null);
   applyPrefs(); // before the window exists, so it opens in the right theme
   nativeTheme.on('updated', () => win && !win.isDestroyed() && win.setBackgroundColor(windowBg()));
+  updater = new Updater({ userDir: app.getPath('userData'), canInstall: installer.isPortableBuild() });
+  await updater.load();
+  updater.on('status', (s) => send('update-status', s));
   createWindow();
+  // Check for a new release shortly after start-up, then every few hours
+  // (the updater itself checks GitHub at most once a day).
+  const autoCheck = () => store.config.prefs.autoUpdate && !process.env.VGB_SNAPSHOT && updater.maybeCheck();
+  setTimeout(autoCheck, 8e3);
+  setInterval(autoCheck, 6 * 60 * 60 * 1000);
 });

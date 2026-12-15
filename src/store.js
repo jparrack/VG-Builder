@@ -127,11 +127,12 @@ function normalizeProject(m) {
 const THEMES = ['system', 'dark', 'light'];
 const ZOOMS = [0.9, 1, 1.1, 1.25];
 // Invalid values fall back to `base` (the current prefs, or the defaults).
-function normalizePrefs(p, base = { theme: 'dark', zoom: 1 }) { // the app was dark-only before themes existed
+function normalizePrefs(p, base = { theme: 'dark', zoom: 1, autoUpdate: true }) { // the app was dark-only before themes existed
   const o = p && typeof p === 'object' ? p : {};
   return {
     theme: THEMES.includes(o.theme) ? o.theme : base.theme,
     zoom: ZOOMS.includes(o.zoom) ? o.zoom : base.zoom,
+    autoUpdate: typeof o.autoUpdate === 'boolean' ? o.autoUpdate : base.autoUpdate !== false,
   };
 }
 

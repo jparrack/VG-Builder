@@ -339,9 +339,76 @@ function renderSidebar() {
       h('span', { class: 'muted', style: 'flex:1' }, state.appInfo
         ? `v${state.appInfo.version}` + (state.appInfo.installed ? ' · installed' : state.appInfo.portable ? ' · portable' : ' · dev')
         : ''),
+      updateBadge(),
       storageBadge(),
       h('button', { class: 'cog', title: 'App settings', 'aria-label': 'App settings', onclick: appSettingsDialog }, cogIcon())),
   );
+}
+
+// ------------------------------------------------------------------- updates
+function updateProgressText(u) {
+  if (!u.progress) return 'Installing…';
+  const { received, total } = u.progress;
+  return total ? `Downloading ${Math.min(100, Math.round((received / total) * 100))}%` : `Downloading ${fmtSize(received)}`;
+}
+
+function updateBadge() {
+  const u = state.update;
+  if (!u || !(u.available || u.installing)) return null;
+  if (u.installing) return h('span', { class: 'pill ok', title: 'VG Builder restarts by itself when the update is installed.' }, updateProgressText(u));
+  return h('button', { class: 'pill ok', style: 'cursor:pointer;background:none', title: `Version ${u.latest.version} is available (you have ${u.current})`, onclick: updateDialog }, `Update to ${u.latest.version}`);
+}
+
+async function updateDialog() {
+  const u = state.update;
+  if (!u || !u.available) return;
+  const l = u.latest;
+  const why = !u.canInstall
+    ? 'This copy runs from source (npm start), so it can\'t update itself. Pull the latest code instead, or download the zip.'
+    : !l.asset ? `This release has no download for this PC (win-${u.arch}).`
+      : !l.asset.sha256 ? 'This release has no SHA-256 checksum, so the app won\'t install it automatically. Download it from the release page.'
+        : null;
+  const notes = l.notes ? h('pre', { class: 'credits', style: 'max-height:220px;overflow:auto;margin:10px 0 0' }, l.notes) : null;
+  const r = await modal({
+    title: `VG Builder ${l.version} is available`,
+    body: h('div', null,
+      h('p', { style: 'margin-top:0' }, `You have ${u.current}.`, l.publishedAt ? ` Released ${new Date(l.publishedAt).toLocaleDateString()}.` : '', l.asset && l.asset.size ? ` Download size ${fmtSize(l.asset.size)}.` : ''),
+      why ? h('p', { class: 'pill warn', style: 'display:block;white-space:normal;padding:6px 10px' }, why)
+        : h('p', { class: 'muted' }, 'The update is downloaded, checked against its SHA-256 checksum, and installed. VG Builder closes and reopens by itself. Your projects, notes and settings are kept.'),
+      notes),
+    actions: [
+      { label: 'Later', value: null },
+      { label: 'What\'s new', value: 'notes' },
+      ...(u.installable ? [{ label: 'Update now', value: 'install', primary: true }] : []),
+    ],
+  });
+  if (r === 'notes') guard(() => api.update.notes());
+  if (r === 'install') {
+    flushGdd();
+    await guard(() => api.update.install());
+  }
+}
+
+function updatesSection() {
+  const u = state.update || {};
+  const status = u.installing ? updateProgressText(u)
+    : u.checking ? 'Checking…'
+      : u.error ? u.error
+        : u.available ? `Version ${u.latest.version} is available.`
+          : u.lastCheck ? `Up to date (checked ${fmtDate(u.lastCheck)}).` : 'Not checked yet.';
+  const prefs = state.prefs || {};
+  const toggle = h('div', { class: 'segmented', role: 'group' }, [[true, 'On'], [false, 'Off']].map(([value, label]) =>
+    h('button', { type: 'button', 'aria-pressed': String((prefs.autoUpdate !== false) === value), onclick: async () => {
+      const saved = await guard(() => api.prefs.set({ autoUpdate: value }));
+      if (saved) { state.prefs = saved; appSettingsDialog.redrawUpdates && appSettingsDialog.redrawUpdates(); }
+    } }, label)));
+  return h('div', null,
+    h('div', { class: 'pref-group' }, 'Updates'),
+    pref('Version', null, h('div', { class: 'row', style: 'gap:8px;align-items:center' },
+      h('span', { class: 'muted', style: u.error ? 'flex:1;color:var(--warn)' : 'flex:1' }, `You have ${u.current || (state.appInfo && state.appInfo.version) || '?'}. ${status}`),
+      u.available && !u.installing ? h('button', { class: 'btn small primary', style: 'flex:none', onclick: updateDialog }, 'Update…') : null,
+      h('button', { class: 'btn small', style: 'flex:none', disabled: u.checking || u.installing, onclick: () => guard(() => api.update.check()) }, 'Check now'))),
+    pref('Check automatically', 'Looks for a new release on GitHub at most once a day.', toggle));
 }
 
 function storageBadge() {
@@ -400,6 +467,9 @@ function appSettingsDialog() {
   const drawData = () => dataBox.replaceChildren(storageSection(), backupSection());
   appSettingsDialog.redraw = drawData;
   drawData();
+  const updatesBox = h('div');
+  appSettingsDialog.redrawUpdates = () => updatesBox.replaceChildren(updatesSection());
+  appSettingsDialog.redrawUpdates();
   modal({
     title: 'App settings',
     wide: true,
@@ -409,9 +479,10 @@ function appSettingsDialog() {
         segmented('theme', [['system', 'System'], ['dark', 'Dark'], ['light', 'Light']])),
       pref('Interface size', 'Scales text and controls across the whole app.',
         segmented('zoom', [[0.9, '90%'], [1, '100%'], [1.1, '110%'], [1.25, '125%']])),
+      updatesBox,
       dataBox),
     actions: [{ label: 'Done', value: null, primary: true }],
-  }).then(() => { appSettingsDialog.redraw = null; });
+  }).then(() => { appSettingsDialog.redraw = null; appSettingsDialog.redrawUpdates = null; });
 }
 
 const pref = (label, hint, ...control) => h('div', { class: 'pref' }, h('div', { class: 'pref-label' }, label), hint ? h('div', { class: 'pref-hint' }, hint) : null, ...control);
@@ -1910,6 +1981,13 @@ api.onStorageStatus((s) => {
   if (appSettingsDialog.redraw) appSettingsDialog.redraw();
 });
 api.onStorageNotice((text) => toast(text, true, 15000));
+api.onUpdateStatus((s) => {
+  const wasAvailable = state.update && state.update.available;
+  state.update = s;
+  renderSidebar();
+  if (appSettingsDialog.redrawUpdates) appSettingsDialog.redrawUpdates();
+  if (s.available && !wasAvailable && !s.installing) toast(`VG Builder ${s.latest.version} is available. Click "Update" at the bottom left.`, false, 8000);
+});
 
 (async function boot() {
   await guard(async () => {
@@ -1919,6 +1997,7 @@ api.onStorageNotice((text) => toast(text, true, 15000));
     state.appInfo = await api.appInfo();
     state.prefs = await api.prefs.get();
     state.storage = await api.storage.status();
+    state.update = await api.update.status();
   });
   // First run (or a new PC): find installed engines in the background.
   if (!state.installed || !state.installed.at) scanInstalled();

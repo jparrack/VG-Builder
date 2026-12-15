@@ -72,6 +72,13 @@ contextBridge.exposeInMainWorld('vg', {
     set: (patch) => call('prefs:set', patch),
   },
   appInfo: () => call('app:info'),
+  update: {
+    status: () => call('update:status'),
+    check: () => call('update:check'),
+    install: () => call('update:install'),
+    notes: () => call('update:notes'),
+  },
+  onUpdateStatus: (cb) => ipcRenderer.on('update-status', (_e, s) => cb(s)),
   pickFolder: () => call('dialog:folder'),
   saveFile: (name, content) => call('export:save', name, content),
   copy: (text) => call('clipboard:write', text),

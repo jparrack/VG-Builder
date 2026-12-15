@@ -62,7 +62,7 @@ async function install() {
   try {
     await fsp.cp(src, dest, { recursive: true, force: true });
   } catch (e) {
-    if (['EBUSY', 'EPERM'].includes(e.code)) throw new Error('The installed copy of VG Builder is running. Close it and try again.');
+    if (['EBUSY', 'EPERM'].includes(e.code)) throw Object.assign(new Error('The installed copy of VG Builder is running. Close it and try again.'), { code: 'IN_USE' });
     throw e;
   }
   const exe = installedExe();
@@ -170,14 +170,49 @@ async function handleStartup() {
   }
   if (choice === 2) return false;
   if (choice === 1) return true;
+
+  // In-app updates: the old app passes its pid and quits; wait for it to go,
+  // then retry while Electron's helper processes still hold files.
+  const relaunch = argv.includes('--relaunch');
+  const waitPid = Number(argValue('--wait-pid'));
+  if (waitPid) await waitForExit(waitPid, 60e3);
   try {
-    const exe = await install();
-    if (!silent) relaunchInstalled(exe);
+    let exe;
+    for (let attempt = 1; ; attempt++) {
+      try {
+        exe = await install();
+        break;
+      } catch (e) {
+        if (e.code !== 'IN_USE' || !waitPid || attempt >= 15) throw e;
+        await sleep(1000);
+      }
+    }
+    if (!silent || relaunch) relaunchInstalled(exe);
   } catch (e) {
-    if (silent) console.error(e.message);
-    else dialog.showErrorBox(`${APP_NAME} could not be installed`, e.message);
+    // An update the user asked for should never fail silently.
+    if (silent && !relaunch) console.error(e.message);
+    else dialog.showErrorBox(`${APP_NAME} could not be ${relaunch ? 'updated' : 'installed'}`, e.message);
   }
   return false;
+}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+function argValue(flag) {
+  const i = process.argv.indexOf(flag);
+  return i >= 0 ? process.argv[i + 1] : undefined;
+}
+async function waitForExit(pid, timeoutMs) {
+  const until = Date.now() + timeoutMs;
+  for (;;) {
+    try {
+      process.kill(pid, 0); // throws once the process is gone
+    } catch {
+      break;
+    }
+    if (Date.now() > until) break;
+    await sleep(250);
+  }
+  await sleep(1500); // GPU/utility helpers exit just after the main process
 }
 
 module.exports = { handleStartup, isPortableBuild, isInstalledCopy, installDir, AUMID };

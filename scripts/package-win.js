@@ -85,6 +85,12 @@ async function electronDist() {
   fs.rmSync(zip, { force: true });
   execFileSync(tar, ['-a', '-c', '-f', zip, '-C', path.join(ROOT, 'build'), name]);
   console.log(`Wrote ${zip} (${(fs.statSync(zip).size / 1048576).toFixed(1)} MB)`);
+
+  // Checksum for in-app updates: upload it next to the zip on the GitHub release.
+  const sumFile = `${zip}.sha256`;
+  const sum = sha256(zip);
+  fs.writeFileSync(sumFile, `${sum}  ${path.basename(zip)}\n`);
+  console.log(`Wrote ${sumFile}\nsha256 ${sum}`);
 })().catch((e) => {
   console.error(e.message || e);
   process.exit(1);

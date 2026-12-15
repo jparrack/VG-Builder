@@ -6,7 +6,13 @@ shared-folder storage, backups, the visual redesign, and the review's quick
 wins (dialogs keep input, detected tools reviewed on add, issue count matches,
 Ctrl+A selects all matches, inline form errors).
 
-## 1. Check for updates (auto-update)
+## 1. Check for updates (auto-update): built in 0.4.0
+
+Built in `src/updater.js` against public releases of `jparrack/VG-Builder`
+(decision: make the main repo public). Still to do: make the repo public,
+publish the first release, and test a real download end to end. The
+install-over-a-running-copy handoff has been tested locally. The original
+plan follows.
 
 Tell users when a newer version is on GitHub, and make updating one click.
 

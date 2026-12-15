@@ -68,6 +68,25 @@ Any folder works: a network (Samba) share or mapped drive, or a Dropbox, OneDriv
 
 Command line: `"VG Builder.exe" --install --silent` and `--uninstall --silent`.
 
+## Updates
+
+Installed copies check the latest release of the public GitHub repo `jparrack/VG-Builder` once a day (switch this off in App settings > Updates). When a newer version exists, "Update to X" appears at the bottom of the sidebar. **Update now** does the following:
+1. Downloads the zip for the PC's architecture.
+2. Checks it against its SHA-256 checksum.
+3. Unpacks it and starts the new `VG Builder.exe` with `--install --silent --relaunch --wait-pid <pid>`.
+4. Quits. The new copy waits for the old one to close, installs over it and reopens.
+
+Copies running from source (`npm start`) only link to the release page.
+
+### Publishing a release
+
+1. Bump `version` in `package.json`, commit and push.
+2. Run `npm run package`. It writes `dist/VG-Builder-<version>-win-x64.zip` and `…zip.sha256`.
+3. On GitHub, go to **Releases > Draft a new release** and create the tag `v<version>`, e.g. `v0.4.0`. Write the notes, which the app shows under "What's new".
+4. Attach the `.zip` and the `.zip.sha256`, then publish. Don't mark it as a pre-release, because the app only sees the latest full release.
+
+The app installs an update only if it can verify the checksum: GitHub's own digest of the asset, the `.sha256` file, or a line in the notes containing the hash. Otherwise it only offers the release page. For ARM PCs, also attach the zip from `npm run package:arm64` and its `.sha256`.
+
 ## Develop
 
 ```powershell
