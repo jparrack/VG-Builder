@@ -37,6 +37,8 @@ A Windows desktop app that tracks the **assets** and the **tools** used in your 
   Anything in a custom location can be added by hand: **Add manually** takes a program (.exe) or a folder and recognises Godot, Unreal, Unity, Blender and other known tools with their versions. A folder holding several versions adds them all. **Extra folders to search** makes every scan also look in your own folders (for example `D:\Engines\Godot`), so new versions put there are found automatically.
 
   Each tool in a project's Tools tab shows whether that exact version is installed on this PC, and the Overview flags a project engine version the PC doesn't have.
+- **Sidebar issue counts**: each project shows how many issues it has to resolve, the same count as its Overview.
+- **Keyboard shortcuts**: press **?** (or the ? button at the bottom of the sidebar) for the list.
 - **Live updates**: the project folder is watched and rescanned when files change.
 - **App settings** (cog at the bottom of the sidebar): theme (System, Dark or Light) and interface size (90–125%). They apply immediately and are saved in `config.json`.
 

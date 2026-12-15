@@ -123,6 +123,11 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .cog { display: grid; place-items: center; width: 30px; height: 30px; border: 0; border-radius: var(--r-s); background: none; color: var(--muted); cursor: pointer; }
 .cog:hover { background: var(--panel-2); color: var(--text); }
 .cog svg { width: 18px; height: 18px; }
+.cog.help { font: 700 15px/1 var(--display); }
+/* Issue count beside a project: the same orange as the Overview's issue count. */
+.issue-count { flex: none; min-width: 18px; padding: 1px 6px; border-radius: 999px; border: 1px solid var(--warn-line); color: var(--warn); font: 600 11px/16px var(--display); text-align: center; font-variant-numeric: tabular-nums; }
+.nav-item .sub + .issue-count { margin-left: 6px; }
+.nav-item .ellipsis + .issue-count { margin-left: auto; }
 
 /* ---------------------------------------------------------------- main */
 .topbar { display: flex; align-items: center; gap: 8px; padding: 14px 20px 12px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
@@ -353,3 +358,14 @@ textarea.gdd-body { flex: 1; min-height: 200px; resize: none; font: 15px/1.7 var
 @media (prefers-reduced-motion: reduce) {
   .panel.flash { box-shadow: 0 0 0 2px var(--signal); }
 }
+
+/* list view: short cells stay on one line */
+table.list td.nowrap { white-space: nowrap; }
+
+/* keyboard shortcuts dialog */
+.shortcuts { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 28px; }
+.shortcuts h3 { font: 600 14px var(--display); margin: 4px 0 8px; }
+.shortcuts dl { display: grid; grid-template-columns: max-content 1fr; gap: 6px 12px; margin: 0 0 12px; align-items: baseline; }
+.shortcuts dt { white-space: nowrap; color: var(--muted); }
+.shortcuts dd { margin: 0; }
+kbd { font: 600 12px var(--font); padding: 1px 6px; border: 1px solid var(--line); border-bottom-width: 2px; border-radius: var(--r-s); background: var(--panel-2); color: var(--text); }

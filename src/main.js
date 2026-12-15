@@ -6,7 +6,33 @@ const fsp = fs.promises;
 const { pathToFileURL } = require('node:url');
 const { Store, META_DIR } = require('./store');
 const { scanProject, detectTools, categorize } = require('./scanner');
-const { detectInstalled, inspectPath, sortItems, KNOWN_NAMES, KNOWN_CATEGORIES } = require('./installed');
+const { detectInstalled, inspectPath, sortItems, versionMatches, KNOWN_NAMES, KNOWN_CATEGORIES } = require('./installed');
+
+// Issues for the sidebar, counted like the project Overview's "Issues to
+// resolve": asset problems (file missing, third-party without license,
+// attribution without author), tools without a license, and project engines
+// that aren't installed on this PC. Only tracked files are checked on disk.
+const THIRD_PARTY = new Set(['purchased', 'free', 'licensed', 'commissioned', 'generated']);
+function projectIssueCount(id, meta) {
+  const root = store.rootOf(id);
+  const bad = (a) => (THIRD_PARTY.has(a.origin) && !a.license) || (a.attribution && !a.author);
+  let n = 0;
+  for (const [rel, a] of Object.entries(meta.assets || {})) {
+    let missing = false;
+    try { missing = !fs.existsSync(resolveInside(root, rel)); } catch { missing = true; }
+    if (missing || bad(a)) n++;
+  }
+  for (const x of meta.external || []) if (bad(x)) n++;
+  const tools = meta.tools || [];
+  n += tools.filter((t) => !t.license).length;
+  const installed = installedView().items;
+  for (const t of tools.filter((t) => t.category === 'Engine')) {
+    const same = installed.filter((i) => i.name.toLowerCase() === t.name.toLowerCase());
+    if (!same.length) n++;
+    else if (t.version && same.some((i) => i.version) && !same.some((i) => versionMatches(t.version, i.version))) n++;
+  }
+  return n;
+}
 
 // Detected tools plus the ones the user added by hand. A manual entry wins
 // over a detected one with the same name and version.
@@ -168,7 +194,14 @@ async function doScan(id) {
 }
 
 const handlers = {
-  'projects:list': () => store.listProjects(),
+  'projects:list': async () => {
+    const list = await store.listProjects();
+    for (const p of list) {
+      if (!p.available) continue;
+      try { p.issues = projectIssueCount(p.id, await store.getProject(p.id)); } catch { /* leave it out */ }
+    }
+    return list;
+  },
   'projects:get': (id) => store.getProject(id),
   'projects:add': (info) => store.addProject(info),
   'projects:update': (id, patch) => store.updateProjectInfo(id, patch),

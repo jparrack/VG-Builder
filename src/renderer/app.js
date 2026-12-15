@@ -4,18 +4,19 @@ const api = window.vg;
 
 // ------------------------------------------------------------------ constants
 const CATEGORIES = {
-  model: { label: '3D Models', badge: '3D', color: '#7c6cff' },
-  texture: { label: 'Images & Textures', badge: 'IMG', color: '#3fa7d6' },
-  material: { label: 'Materials', badge: 'MAT', color: '#c86fd6' },
-  audio: { label: 'Audio', badge: 'SFX', color: '#e6a23c' },
-  video: { label: 'Video', badge: 'VID', color: '#e5534b' },
-  animation: { label: 'Animation', badge: 'ANI', color: '#f07fa0' },
-  level: { label: 'Levels & Scenes', badge: 'LVL', color: '#3fbf7f' },
-  engine: { label: 'Engine assets', badge: 'ENG', color: '#5bc0be' },
-  code: { label: 'Code & Config', badge: 'SRC', color: '#9aa5b1' },
-  font: { label: 'Fonts', badge: 'FNT', color: '#d6c26f' },
-  doc: { label: 'Documents', badge: 'DOC', color: '#8d949e' },
-  other: { label: 'Other', badge: '?', color: '#6b7280' },
+  // short: one-word name for the list view's Type column
+  model: { label: '3D Models', short: '3D model', badge: '3D', color: '#7c6cff' },
+  texture: { label: 'Images & Textures', short: 'Image', badge: 'IMG', color: '#3fa7d6' },
+  material: { label: 'Materials', short: 'Material', badge: 'MAT', color: '#c86fd6' },
+  audio: { label: 'Audio', short: 'Audio', badge: 'SFX', color: '#e6a23c' },
+  video: { label: 'Video', short: 'Video', badge: 'VID', color: '#e5534b' },
+  animation: { label: 'Animation', short: 'Animation', badge: 'ANI', color: '#f07fa0' },
+  level: { label: 'Levels & Scenes', short: 'Level', badge: 'LVL', color: '#3fbf7f' },
+  engine: { label: 'Engine assets', short: 'Engine', badge: 'ENG', color: '#5bc0be' },
+  code: { label: 'Code & Config', short: 'Code', badge: 'SRC', color: '#9aa5b1' },
+  font: { label: 'Fonts', short: 'Font', badge: 'FNT', color: '#d6c26f' },
+  doc: { label: 'Documents', short: 'Doc', badge: 'DOC', color: '#8d949e' },
+  other: { label: 'Other', short: 'Other', badge: '?', color: '#6b7280' },
 };
 const STATUSES = {
   '': { label: 'No status', color: '#4b5563' },
@@ -305,6 +306,8 @@ async function refreshProjects() {
 }
 
 async function openProject(id) {
+  // Refresh the sidebar's issue counts (the project we're leaving may have changed).
+  refreshProjects().then(renderSidebar).catch(() => {});
   flushGdd();
   state.gdd = null;
   state.page = 'project';
@@ -388,7 +391,7 @@ function renderSidebar() {
         class: 'nav-item' + (p.id === state.pid && state.page === 'project' ? ' active' : '') + (p.available ? '' : ' unavailable'),
         title: p.available ? p.root : `${p.root}\n${p.error || 'Unavailable'}`,
         onclick: () => openProject(p.id),
-      }, h('span', { class: 'proj-dot', style: `background:${projectColor(p.id)}` }), h('span', { class: 'ellipsis' }, p.name), p.engine ? h('span', { class: 'sub' }, p.engine.split(' ')[0]) : null)),
+      }, h('span', { class: 'proj-dot', style: `background:${projectColor(p.id)}` }), h('span', { class: 'ellipsis' }, p.name), p.engine ? h('span', { class: 'sub' }, p.engine.split(' ')[0]) : null, issueBadge(p))),
       state.projects.length ? null : h('div', { class: 'muted', style: 'padding:6px 8px' }, 'No projects yet.')),
     h('div', { class: 'side-section', style: 'border-top:1px solid var(--line)' },
       h('div', { class: 'side-title' }, 'This PC'),
@@ -401,6 +404,7 @@ function renderSidebar() {
         : ''),
       updateBadge(),
       storageBadge(),
+      h('button', { class: 'cog help', title: 'Keyboard shortcuts (?)', 'aria-label': 'Keyboard shortcuts', onclick: shortcutsDialog }, '?'),
       h('button', { class: 'cog', title: 'App settings', 'aria-label': 'App settings', onclick: appSettingsDialog }, cogIcon())),
   );
 }
@@ -469,6 +473,51 @@ function updatesSection() {
       u.available && !u.installing ? h('button', { class: 'btn small primary', style: 'flex:none', onclick: updateDialog }, 'Update…') : null,
       h('button', { class: 'btn small', style: 'flex:none', disabled: u.checking || u.installing, onclick: () => guard(() => api.update.check()) }, 'Check now'))),
     pref('Check automatically', 'Looks for a new release on GitHub at most once a day.', toggle));
+}
+
+// Issue count beside a project in the sidebar. The open project uses the live
+// count (it knows about files that went missing since); others use the count
+// worked out when the project list was loaded.
+function issueBadge(p) {
+  const live = p.id === state.pid && state.meta && state.scan;
+  const n = live ? currentIssues().count : p.issues;
+  if (!n) return null;
+  return h('span', { class: 'issue-count', title: `${n} issue${n === 1 ? '' : 's'} to resolve` }, n);
+}
+
+// ---------------------------------------------------------------- shortcuts
+const SHORTCUTS = [
+  ['Anywhere', [
+    ['Ctrl+F', 'Search assets'],
+    ['F5', 'Rescan the project folder'],
+    ['Esc', 'Clear the selection, or close a dialog'],
+    ['?', 'Show this list'],
+  ]],
+  ['Assets', [
+    ['Ctrl+A', 'Select every asset that matches the filters'],
+    ['Ctrl+click', 'Add or remove one asset from the selection'],
+    ['Shift+click', 'Select a range of assets'],
+    ['Double-click', 'Open the file in its usual app'],
+  ]],
+  ['Design Doc', [
+    ['Ctrl+S', 'Save now (it also saves by itself)'],
+    ['Ctrl+Z / Ctrl+Y', 'Undo / redo in the current section'],
+    ['Ctrl+] / Ctrl+[', 'Indent / outdent the selected lines'],
+  ]],
+  ['Dialogs', [
+    ['Enter', 'Confirm, from a one-line text field'],
+    ['Esc', 'Cancel'],
+  ]],
+];
+function shortcutsDialog() {
+  if ($('.modal-backdrop .shortcuts')) return;
+  modal({
+    title: 'Keyboard shortcuts',
+    body: h('div', { class: 'shortcuts' }, SHORTCUTS.map(([group, rows]) => h('section', null,
+      h('h3', null, group),
+      h('dl', null, rows.map(([keys, what]) => [h('dt', null, keys.split(' / ').map((k, i) => [i ? ' / ' : null, h('kbd', null, k)])), h('dd', null, what)]))))),
+    actions: [{ label: 'Close', value: null, primary: true }],
+  });
 }
 
 function storageBadge() {
@@ -967,12 +1016,20 @@ function welcome() {
 }
 
 // ------------------------------------------------------------------- overview
+// The open project's issues, as the Overview's "Issues to resolve" counts them.
+function currentIssues() {
+  const issues = buildItems().filter(hasIssue);
+  const toolIssues = state.meta.tools.filter((t) => !t.license);
+  const missingEngines = state.meta.tools.filter((t) => t.category === 'Engine' && installStatus(t) && !installStatus(t).ok);
+  return { issues, toolIssues, missingEngines, count: issues.length + toolIssues.length + missingEngines.length };
+}
+
 function viewOverview() {
   const items = buildItems();
   const files = items.filter((i) => i.kind === 'file');
   const tracked = items.filter((i) => Object.keys(itemMetaOf(i)).length);
   const third = items.filter((i) => THIRD_PARTY.has(itemMetaOf(i).origin));
-  const issues = items.filter(hasIssue);
+  const { issues, toolIssues, missingEngines, count: issueCount } = currentIssues();
   const totalSize = files.reduce((a, f) => a + f.size, 0);
   const goAssets = (filters) => {
     state.view = 'assets';
@@ -990,9 +1047,6 @@ function viewOverview() {
     byStatus[s] = (byStatus[s] || 0) + 1;
   }
   const stMax = Math.max(1, ...Object.values(byStatus));
-  const toolIssues = state.meta.tools.filter((t) => !t.license);
-  const missingEngines = state.meta.tools.filter((t) => t.category === 'Engine' && installStatus(t) && !installStatus(t).ok);
-  const issueCount = issues.length + toolIssues.length + missingEngines.length;
   // Only asset issues: the filtered asset list shows exactly these. Mixed
   // kinds: point at the Issues panel here, which lists all of them.
   const showIssues = () => {
@@ -1182,12 +1236,12 @@ function viewAssets() {
         return h('tr', { class: 'clickable' + (state.selected.has(it.key) ? ' selected' : ''), onclick: (e) => onItemClick(e, items, it), ondblclick: () => it.kind === 'file' && guard(() => api.shell.open(state.pid, it.rel)) },
           h('td', null, h('div', { class: 'name-cell' }, statusDot(m), h('span', null, it.name), flags(it))),
           h('td', { class: 'muted ellipsis', style: 'max-width:240px' }, dir),
-          h('td', null, (CATEGORIES[it.category] || CATEGORIES.other).label),
+          h('td', { class: 'nowrap', title: (CATEGORIES[it.category] || CATEGORIES.other).label }, (CATEGORIES[it.category] || CATEGORIES.other).short),
           h('td', null, m.status ? (STATUSES[m.status] || { label: m.status }).label : ''),
           h('td', null, m.origin ? ORIGINS[m.origin] : ''),
           h('td', null, (m.tags || []).map((t) => h('span', { class: 'chip' }, t))),
-          h('td', { class: 'muted' }, it.kind === 'file' ? fmtSize(it.size) : ''),
-          h('td', { class: 'muted' }, it.kind === 'file' ? new Date(it.mtime).toLocaleDateString() : ''));
+          h('td', { class: 'muted nowrap' }, it.kind === 'file' ? fmtSize(it.size) : ''),
+          h('td', { class: 'muted nowrap' }, it.kind === 'file' ? new Date(it.mtime).toLocaleDateString() : ''));
       })));
   }
   return [
@@ -2196,6 +2250,9 @@ document.addEventListener('keydown', (e) => {
   } else if (e.key === 'F5') {
     e.preventDefault();
     rescan();
+  } else if (e.key === '?' && !e.ctrlKey && !e.altKey && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) {
+    e.preventDefault();
+    shortcutsDialog();
   }
 });
 
