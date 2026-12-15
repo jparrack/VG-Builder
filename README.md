@@ -41,6 +41,22 @@ A Windows desktop app that tracks the **assets** and the **tools** used in your 
 - `<project>/.vgbuilder/project.json` holds the notes, tags, licenses, tools and activity for that project. Commit it to share them with your team. Adding the same folder on another PC picks it up again.
 - `%APPDATA%/VG Builder/config.json` holds the list of projects and the shared tool library.
 
+### Shared folder and backups (App settings, cog in the sidebar)
+
+Any folder works: a network (Samba) share or mapped drive, or a Dropbox, OneDrive or Google Drive folder.
+
+- **Project data: Shared folder.** Notes, tags, licenses and design docs are kept in `<folder>/VG Builder/projects/<id>/`, and so is the tool library. Several PCs can use the same folder:
+  - On each PC, choose the folder in App settings.
+  - Add each project's local folder. If the project is already in the shared folder, choose it under "Use a project from the shared folder?".
+
+  How it stays safe:
+  - Every change re-reads the shared copy first, so edits from different PCs add up.
+  - Each project's `.vgbuilder` keeps a local copy. While the shared folder can't be reached, changes are saved there and uploaded when it's back.
+  - If the shared copy changed in the meantime, the shared version is kept and this PC's version is saved beside it as a `*.conflict-<PC>-<time>.json` file. Nothing is overwritten silently.
+- **Backups.** Dated snapshots of app settings, the tool library and every project's notes and design doc go to `<folder>/VG Builder Backups/<PC>/<date>/`. Project files themselves aren't copied.
+  - Backups run automatically after changes (at most every 15 minutes), or with "Back up now". The last 50 per PC are kept.
+  - "Restore…" brings back chosen projects, and optionally app settings, from any snapshot, including one from another PC. A safety backup is taken first.
+
 ## Install on another PC (e.g. a laptop)
 
 1. On this PC, run `npm run package`. It writes `dist/VG-Builder-<version>-win-x64.zip`. For an ARM laptop (Snapdragon), run `npm run package:arm64` instead.

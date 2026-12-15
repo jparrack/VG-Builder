@@ -52,6 +52,21 @@ contextBridge.exposeInMainWorld('vg', {
     addSearchDir: (dir) => call('installed:addSearchDir', dir),
     removeSearchDir: (dir) => call('installed:removeSearchDir', dir),
   },
+  storage: {
+    status: () => call('storage:status'),
+    pick: () => call('storage:pick'),
+    set: (opts) => call('storage:set', opts),
+    sharedProjects: () => call('storage:sharedProjects'),
+  },
+  backup: {
+    set: (patch) => call('backup:set', patch),
+    now: () => call('backup:now'),
+    list: () => call('backup:list'),
+    restore: (snapPath, opts) => call('backup:restore', snapPath, opts),
+    open: () => call('backup:open'),
+  },
+  onStorageStatus: (cb) => ipcRenderer.on('storage-status', (_e, s) => cb(s)),
+  onStorageNotice: (cb) => ipcRenderer.on('storage-notice', (_e, t) => cb(t)),
   prefs: {
     get: () => call('prefs:get'),
     set: (patch) => call('prefs:set', patch),

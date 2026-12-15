@@ -1,0 +1,156 @@
+'use strict';
+// Shared-folder storage and backups, without Electron. Two Store instances
+// stand in for two PCs pointed at the same shared folder.
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { Store, SHARED_DIR } = require('../src/store');
+const backup = require('../src/backup');
+
+(async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'vgb-storage-'));
+  const dir = (...p) => {
+    const d = path.join(tmp, ...p);
+    fs.mkdirSync(d, { recursive: true });
+    return d;
+  };
+  const share = dir('share');
+  const projA = dir('pcA', 'Game');
+  const projB = dir('pcB', 'Game'); // the same game checked out on another PC
+  fs.writeFileSync(path.join(projA, 'hero.png'), 'x');
+
+  const pcA = new Store(dir('pcA', 'userdata'));
+  const pcB = new Store(dir('pcB', 'userdata'));
+  await pcA.init();
+  await pcB.init();
+  let changes = 0;
+  pcA.on('change', () => changes++);
+  const notices = [];
+  pcA.on('notice', (t) => notices.push(t));
+  pcB.on('notice', (t) => notices.push(t));
+
+  // --- PC A starts locally, then moves its data to the share.
+  const id = await pcA.addProject({ root: projA, name: 'Game' });
+  await pcA.updateAssets(id, ['hero.png'], { addTags: ['local'] });
+  await pcA.saveGdd(id, { title: 'GDD', sections: [{ id: 's1', title: 'Pitch', body: 'v1' }] });
+  assert.ok(changes > 0, 'writes emit change events');
+  let r = await pcA.setStorage({ mode: 'shared', dir: share });
+  assert.equal(r.uploaded, 2, 'project.json and gdd.json uploaded');
+  const sharedMeta = path.join(share, SHARED_DIR, 'projects', id, 'project.json');
+  assert.ok(fs.existsSync(sharedMeta));
+  assert.ok(pcA.storageStatus().online);
+
+  // --- PC B joins the same share and links its checkout to the project.
+  await pcB.setStorage({ mode: 'shared', dir: share });
+  const listed = await pcB.sharedProjects();
+  assert.deepEqual(listed.map((p) => p.id), [id]);
+  await pcB.addProject({ root: projB, linkId: id });
+  assert.deepEqual((await pcB.getProject(id)).assets['hero.png'].tags, ['local'], 'B sees A\'s data');
+  assert.ok(fs.existsSync(path.join(projB, '.vgbuilder', 'project.json')), 'B gets a local mirror');
+
+  // --- Edits from both PCs add up instead of overwriting each other.
+  await pcA.getProject(id); // A has it cached
+  await pcB.updateAssets(id, ['hero.png'], { status: 'wip' });
+  await pcA.updateAssets(id, ['hero.png'], { addTags: ['fromA'] });
+  let m = await pcB.getProject(id);
+  assert.equal(m.assets['hero.png'].status, 'wip');
+  assert.deepEqual(m.assets['hero.png'].tags, ['local', 'fromA'], 'B sees A\'s later edit (cache refreshed)');
+
+  // --- Shared tool library is merged across PCs.
+  await pcA.upsertTools(id, [{ name: 'Blender', category: '3D / DCC', license: 'GPL' }]);
+  await pcA.flushQueues();
+  await pcB.poll();
+  assert.ok(pcB.config.toolLibrary.some((t) => t.name === 'Blender'), 'library reaches PC B');
+
+  // --- Offline: A keeps working on its mirror, uploads when the share is back.
+  const base = path.join(share, SHARED_DIR);
+  const offline = () => { fs.renameSync(base, base + '-away'); pcA.onlineCheck = null; pcB.onlineCheck = null; };
+  const online = () => { fs.renameSync(base + '-away', base); pcA.onlineCheck = null; pcB.onlineCheck = null; };
+  offline();
+  await pcA.updateAssets(id, ['hero.png'], { notes: 'written offline' });
+  assert.equal(pcA.storageStatus().online, false);
+  assert.equal(pcA.storageStatus().pending, 1);
+  online();
+  await pcA.poll();
+  assert.equal(pcA.storageStatus().pending, 0, 'pending edit uploaded');
+  assert.equal((await pcB.getProject(id)).assets['hero.png'].notes, 'written offline');
+
+  // --- Conflict: A edits offline while B edits the shared copy.
+  offline();
+  await pcA.updateAssets(id, ['hero.png'], { author: 'A offline' });
+  online();
+  pcB.onlineCheck = null;
+  await pcB.updateAssets(id, ['hero.png'], { license: 'B online' });
+  await pcA.poll();
+  m = await pcA.getProject(id);
+  assert.equal(m.assets['hero.png'].license, 'B online', 'shared version wins');
+  const copies = fs.readdirSync(path.dirname(sharedMeta)).filter((f) => f.startsWith('project.conflict-'));
+  assert.equal(copies.length, 1, 'A\'s offline version kept as a conflict copy');
+  assert.match(fs.readFileSync(path.join(path.dirname(sharedMeta), copies[0]), 'utf8'), /A offline/);
+  assert.ok(notices.some((t) => /conflict/.test(t)), 'user is told');
+
+  // --- Design doc: saving over someone else's newer save keeps both.
+  const docA = await pcA.getGdd(id);
+  const docB = await pcB.getGdd(id);
+  assert.equal(docB.sections[0].body, 'v1');
+  await pcB.saveGdd(id, { ...docB, sections: [{ id: 's1', title: 'Pitch', body: 'B edit' }] });
+  const saved = await pcA.saveGdd(id, { ...docA, sections: [{ id: 's1', title: 'Pitch', body: 'A edit' }] });
+  assert.ok(saved.conflict, 'conflict reported');
+  assert.equal(saved.sections[0].body, 'B edit', 'editor gets the shared version');
+  assert.match(fs.readFileSync(saved.conflict, 'utf8'), /A edit/);
+  const again = await pcA.saveGdd(id, { ...saved, sections: [{ id: 's1', title: 'Pitch', body: 'A after reload' }] });
+  assert.ok(!again.conflict, 'saving after taking the shared version works');
+
+  // --- Back to local: the project folder has the latest data.
+  await pcA.setStorage({ mode: 'local' });
+  const local = JSON.parse(fs.readFileSync(path.join(projA, '.vgbuilder', 'project.json'), 'utf8'));
+  assert.equal(local.assets['hero.png'].license, 'B online');
+  assert.equal(JSON.parse(fs.readFileSync(path.join(projA, '.vgbuilder', 'gdd.json'), 'utf8')).sections[0].body, 'A after reload');
+  await pcA.updateAssets(id, ['hero.png'], { status: 'final' });
+  assert.notEqual(JSON.parse(fs.readFileSync(sharedMeta, 'utf8')).assets['hero.png'].status, 'final', 'local mode no longer writes to the share');
+
+  // --- Backups: create, list, prune, restore (with a safety backup first).
+  const bdir = dir('backups');
+  await assert.rejects(pcA.setBackup({ dir: path.join(tmp, 'nope') }), /Can't reach/);
+  await pcA.setBackup({ dir: bdir, enabled: true, keep: 3 });
+  const b1 = await backup.createBackup(pcA, { appVersion: 't' });
+  assert.ok(fs.existsSync(path.join(b1.path, 'projects', id, 'gdd.json')));
+  assert.equal(JSON.parse(fs.readFileSync(path.join(b1.path, 'app.json'), 'utf8')).installed, undefined, 'PC scan cache not backed up');
+  await pcA.updateAssets(id, ['hero.png'], { status: 'deprecated', notes: 'oops' });
+  for (let i = 0; i < 3; i++) await backup.createBackup(pcA);
+  let list = await backup.listBackups(bdir);
+  assert.equal(list.length, 3, 'pruned to keep=3');
+  await pcA.setBackup({ keep: 50 });
+  // b1 was pruned; take a fresh "good" snapshot to restore from.
+  await pcA.updateAssets(id, ['hero.png'], { status: 'final', notes: 'good' });
+  const good = await backup.createBackup(pcA);
+  await pcA.updateAssets(id, ['hero.png'], { status: 'deprecated', notes: 'broken' });
+  const rep = await backup.restoreBackup(pcA, good.path, { app: true, projects: [{ id }] });
+  assert.deepEqual(rep.errors, []);
+  m = await pcA.getProject(id);
+  assert.equal(m.assets['hero.png'].notes, 'good', 'project data restored');
+  assert.match(m.activity[0].text, /Restored from the backup/);
+  list = await backup.listBackups(bdir);
+  assert.ok(list.some((b) => b.reason === 'before restore'), 'safety backup taken');
+  await assert.rejects(backup.restoreBackup(pcA, path.join(tmp, 'evil'), { projects: [] }), /Not a backup/);
+
+  // --- Restore onto a fresh PC: the project is attached to a chosen folder.
+  const pcC = new Store(dir('pcC', 'userdata'));
+  await pcC.init();
+  const projC = dir('pcC', 'Game');
+  await pcC.setBackup({ dir: bdir });
+  const r2 = await backup.restoreBackup(pcC, good.path, { app: true, projects: [{ id, root: projC }] });
+  assert.deepEqual(r2.errors, []);
+  assert.equal((await pcC.getProject(id)).assets['hero.png'].notes, 'good');
+  assert.equal((await pcC.getGdd(id)).sections[0].body, 'A after reload');
+  assert.ok(pcC.config.toolLibrary.some((t) => t.name === 'Blender'), 'tool library restored');
+  const r3 = await backup.restoreBackup(pcC, good.path, { projects: [{ id: 'nope' }] });
+  assert.equal(r3.errors.length, 1);
+
+  fs.rmSync(tmp, { recursive: true, force: true });
+  console.log('storage test passed');
+})().catch((e) => {
+  console.error(e);
+  process.exit(1);
+});

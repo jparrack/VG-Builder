@@ -65,6 +65,7 @@ const state = {
   installedQ: '',
   appInfo: null,
   prefs: null, // { theme: 'system'|'dark'|'light', zoom }
+  storage: null, // storage + backup status from the main process
 };
 
 // -------------------------------------------------------------------- helpers
@@ -93,10 +94,10 @@ const fmtDate = (t) => (t ? new Date(t).toLocaleString() : '');
 const assetUrl = (rel) => `vgasset://p/${encodeURIComponent(state.pid)}/${rel.split('/').map(encodeURIComponent).join('/')}`;
 const projectColor = (id) => `hsl(${[...id].reduce((a, c) => a + c.charCodeAt(0), 0) % 360} 60% 55%)`;
 
-function toast(msg, isError) {
+function toast(msg, isError, ms) {
   const t = h('div', { class: 'toast' + (isError ? ' error' : '') }, msg);
   $('#toasts').append(t);
-  setTimeout(() => t.remove(), isError ? 6000 : 2500);
+  setTimeout(() => t.remove(), ms || (isError ? 6000 : 2500));
 }
 async function guard(fn) {
   try {
@@ -116,7 +117,7 @@ function modal({ title, body, actions, wide }) {
       resolve(v);
     };
     const onKey = (e) => {
-      if (e.key === 'Escape') close(null);
+      if (e.key === 'Escape' && root.lastElementChild === backdrop) close(null);
     };
     const footer = h('footer', null, (actions || [{ label: 'Close', value: null }]).map((a) =>
       h('button', { class: 'btn' + (a.primary ? ' primary' : '') + (a.danger ? ' danger' : ''), onclick: async () => {
@@ -135,7 +136,7 @@ function modal({ title, body, actions, wide }) {
   });
 }
 const confirmBox = (title, text, label = 'Confirm') =>
-  modal({ title, body: h('p', null, text), actions: [{ label: 'Cancel', value: false }, { label, value: true, primary: true, danger: true }] });
+  modal({ title, body: typeof text === 'string' ? h('p', null, text) : text, actions: [{ label: 'Cancel', value: false }, { label, value: true, primary: true, danger: true }] });
 
 function field(label, input) {
   if (input.dataset && !input.dataset.fk) input.dataset.fk = label;
@@ -300,8 +301,21 @@ function renderSidebar() {
       h('span', { class: 'muted', style: 'flex:1' }, state.appInfo
         ? `v${state.appInfo.version}` + (state.appInfo.installed ? ' · installed' : state.appInfo.portable ? ' · portable' : ' · dev')
         : ''),
+      storageBadge(),
       h('button', { class: 'cog', title: 'App settings', 'aria-label': 'App settings', onclick: appSettingsDialog }, cogIcon())),
   );
+}
+
+function storageBadge() {
+  const s = state.storage;
+  if (!s) return null;
+  const warn = (s.storage.mode === 'shared' && s.online === false) || (s.backup.enabled && s.lastBackupError);
+  if (s.storage.mode !== 'shared' && !warn) return null;
+  const text = s.storage.mode === 'shared' ? (s.online === false ? 'Offline' : s.pending ? 'Syncing' : 'Shared') : 'Backup failed';
+  const title = s.storage.mode === 'shared' && s.online === false
+    ? `Can't reach ${s.storage.dir}. Changes are saved on this PC${s.pending ? ` (${s.pending} waiting)` : ''} and upload when it's back.`
+    : s.lastBackupError && s.backup.enabled ? `Last backup failed: ${s.lastBackupError}` : `Project data is kept in ${s.storage.dir}`;
+  return h('button', { class: 'pill' + (warn ? ' warn' : ''), style: 'cursor:pointer;background:none', title, onclick: appSettingsDialog }, text);
 }
 
 function cogIcon() {
@@ -343,16 +357,185 @@ function appSettingsDialog() {
     }
     return group;
   };
-  const pref = (label, hint, control) => h('div', { class: 'pref' }, h('div', { class: 'pref-label' }, label), h('div', { class: 'pref-hint' }, hint), control);
+  // Storage and backup sections redraw when their status changes.
+  const dataBox = h('div');
+  const drawData = () => dataBox.replaceChildren(storageSection(), backupSection());
+  appSettingsDialog.redraw = drawData;
+  drawData();
   modal({
     title: 'App settings',
+    wide: true,
     body: h('div', null,
+      h('div', { class: 'pref-group first' }, 'Appearance'),
       pref('Theme', 'System follows the light or dark mode set in Windows.',
         segmented('theme', [['system', 'System'], ['dark', 'Dark'], ['light', 'Light']])),
       pref('Interface size', 'Scales text and controls across the whole app.',
-        segmented('zoom', [[0.9, '90%'], [1, '100%'], [1.1, '110%'], [1.25, '125%']]))),
+        segmented('zoom', [[0.9, '90%'], [1, '100%'], [1.1, '110%'], [1.25, '125%']])),
+      dataBox),
     actions: [{ label: 'Done', value: null, primary: true }],
-  });
+  }).then(() => { appSettingsDialog.redraw = null; });
+}
+
+const pref = (label, hint, ...control) => h('div', { class: 'pref' }, h('div', { class: 'pref-label' }, label), hint ? h('div', { class: 'pref-hint' }, hint) : null, ...control);
+
+function storageLine() {
+  const s = state.storage;
+  if (!s || s.storage.mode !== 'shared') return null;
+  if (s.online === false) return h('div', { class: 'pref-status warn' }, `Can't reach the shared folder. Changes are saved on this PC${s.pending ? ` (${s.pending} waiting)` : ''} and upload when it's back.`);
+  if (s.pending) return h('div', { class: 'pref-status' }, `Uploading ${s.pending} change(s)…`);
+  return h('div', { class: 'pref-status ok' }, 'Connected. Changes are saved to the shared folder.');
+}
+
+function storageSection() {
+  const s = state.storage;
+  if (!s) return h('div');
+  const shared = s.storage.mode === 'shared';
+  const choose = async (mode) => {
+    if (mode === 'local' && !shared) return;
+    let dir = s.storage.dir;
+    if (mode === 'shared') {
+      dir = await guard(() => api.storage.pick());
+      if (!dir) return;
+      const ok = await confirmBox('Use a shared folder', h('div', null,
+        h('p', { style: 'margin-top:0' }, `Project notes, tags, licenses and design docs will be kept in:`),
+        h('p', { class: 'mono' }, dir + '\\VG Builder'),
+        h('p', null, 'Each project\'s data is copied there. Projects another PC already put there are used as they are, and this PC\'s copy is kept beside them if it differs. Each project folder\'s .vgbuilder keeps a local copy, used whenever the shared folder can\'t be reached. Nothing is deleted.'),
+        h('p', { class: 'muted' }, 'Other PCs: choose the same folder in their App settings, then add each project\'s folder there.')), 'Use this folder');
+      if (!ok) return;
+    } else {
+      const ok = await confirmBox('Keep data on this PC', 'Each project\'s .vgbuilder folder gets the latest copy from the shared folder, and from then on is the only copy. The shared folder is left as it is.', 'Switch to this PC');
+      if (!ok) return;
+    }
+    const r = await guard(() => api.storage.set({ mode, dir }));
+    if (!r) return;
+    state.storage = r.status;
+    const { uploaded, adopted, conflicts, skipped } = r.report;
+    if (mode === 'shared') toast(`Shared folder in use: ${uploaded} file(s) uploaded, ${adopted} already there${conflicts ? `, ${conflicts} conflict copy(ies) kept` : ''}.`);
+    else toast('Project data is kept on this PC.');
+    if (skipped.length) toast(`Skipped: ${skipped.join('; ')}`, true);
+    await reloadAfterDataChange();
+  };
+  return h('div', null,
+    h('div', { class: 'pref-group' }, 'Project data'),
+    pref('Where notes and design docs are kept', shared
+      ? 'In a shared folder (network share, Dropbox, OneDrive…). Several PCs can use the same folder.'
+      : 'In each project folder (.vgbuilder). Choose a shared folder to use the same data on several PCs.',
+    h('div', { class: 'segmented', role: 'group' },
+      h('button', { type: 'button', 'aria-pressed': String(!shared), onclick: () => choose('local') }, 'This PC'),
+      h('button', { type: 'button', 'aria-pressed': String(shared), onclick: () => choose('shared') }, 'Shared folder')),
+    shared ? h('div', { class: 'pref-path' }, h('span', { class: 'mono ellipsis', title: s.storage.dir }, s.storage.dir),
+      h('button', { class: 'btn small', onclick: () => choose('shared') }, 'Change…')) : null,
+    storageLine()));
+}
+
+function backupSection() {
+  const s = state.storage;
+  if (!s) return h('div');
+  const b = s.backup;
+  const set = async (patch) => {
+    const st = await guard(() => api.backup.set(patch));
+    if (st) {
+      state.storage = st;
+      if (appSettingsDialog.redraw) appSettingsDialog.redraw();
+    }
+    return st;
+  };
+  const pickDir = async () => {
+    const dir = await guard(() => api.storage.pick());
+    if (dir && (await set({ dir, enabled: true }))) toast('Backups are on. The first one runs after your next change, or use "Back up now".');
+  };
+  const last = s.lastBackupError
+    ? h('div', { class: 'pref-status warn' }, `Last backup failed: ${s.lastBackupError}`)
+    : h('div', { class: 'pref-status' }, s.lastBackupAt ? `Last backup: ${fmtDate(s.lastBackupAt)}` : 'No backups yet.');
+  return h('div', null,
+    h('div', { class: 'pref-group' }, 'Backups'),
+    pref('Backup folder', 'Dated snapshots of app settings, the tool library and every project\'s notes and design doc. Project files themselves (art, audio, code) aren\'t copied. Each PC gets its own subfolder.',
+      h('div', { class: 'pref-path' },
+        h('span', { class: 'mono ellipsis' + (b.dir ? '' : ' muted'), title: b.dir }, b.dir || 'No folder chosen'),
+        h('button', { class: 'btn small', onclick: pickDir }, b.dir ? 'Change…' : 'Choose folder…')),
+      b.dir ? h('label', { class: 'check', style: 'margin-top:10px' },
+        h('input', { type: 'checkbox', checked: b.enabled, onchange: (e) => set({ enabled: e.target.checked }) }),
+        `Back up automatically after changes (at most every 15 minutes, keeping the last ${b.keep})`) : null,
+      b.dir ? last : null,
+      b.dir ? h('div', { class: 'row', style: 'justify-content:flex-start;gap:6px;margin-top:8px' },
+        h('button', { class: 'btn small', style: 'flex:none', onclick: async (e) => {
+          e.currentTarget.disabled = true;
+          const r = await guard(() => api.backup.now());
+          if (r) {
+            state.storage = r.status;
+            toast('Backup saved.');
+          } else state.storage = await api.storage.status();
+          if (appSettingsDialog.redraw) appSettingsDialog.redraw();
+        } }, 'Back up now'),
+        h('button', { class: 'btn small', style: 'flex:none', onclick: restoreDialog }, 'Restore…'),
+        h('button', { class: 'btn small', style: 'flex:none', onclick: () => guard(() => api.backup.open()) }, 'Open folder')) : null));
+}
+
+async function restoreDialog() {
+  const list = await guard(() => api.backup.list());
+  if (!list) return;
+  if (!list.length) return toast('No backups in the backup folder yet.', true);
+  const onPc = new Set(state.projects.map((p) => p.id));
+  let snap = list[0];
+  const roots = {}; // project id -> chosen folder, for projects not on this PC
+  const detail = h('div');
+  const appCb = h('input', { type: 'checkbox' });
+  let checks = new Map();
+  const drawDetail = () => {
+    checks = new Map();
+    const usable = snap.projects.filter((p) => !p.error);
+    detail.replaceChildren(
+      h('div', { class: 'muted', style: 'font-size:12px;margin:10px 0 6px' }, 'Restore:'),
+      h('label', { class: 'check' }, appCb, 'App settings and tool library (merged with the current ones)'),
+      ...(usable.length ? usable.map((p) => {
+        const cb = h('input', { type: 'checkbox', checked: onPc.has(p.id) });
+        checks.set(p.id, cb);
+        const here = onPc.has(p.id);
+        const folder = h('span', { class: 'mono ellipsis muted', style: 'font-size:11px' }, here ? '' : roots[p.id] || 'Not on this PC: choose its folder');
+        return h('div', { class: 'restore-row' },
+          h('label', { class: 'check', style: 'margin:0;flex:1;min-width:0' }, cb, h('span', null, p.name, p.hasGdd ? h('span', { class: 'muted' }, ' · notes + design doc') : h('span', { class: 'muted' }, ' · notes'))),
+          here ? null : [folder, h('button', { class: 'btn small', onclick: async () => {
+            const d = await guard(() => api.pickFolder());
+            if (d) { roots[p.id] = d; cb.checked = true; folder.textContent = d; }
+          } }, 'Choose folder…')]);
+      }) : [h('div', { class: 'muted' }, 'No project data in this backup.')]));
+  };
+  const picker = select(Object.fromEntries(list.map((b, i) => [i, `${fmtDate(b.createdAt)} · ${b.pc} · ${b.reason || ''} · ${b.projects.length} project(s)`])), '0',
+    { size: Math.min(8, list.length + 1), style: 'height:auto', onchange: (e) => { snap = list[Number(e.target.value)]; drawDetail(); } });
+  drawDetail();
+  const body = h('div', null,
+    h('p', { class: 'muted', style: 'margin-top:0' }, 'Pick a snapshot. Restoring replaces the chosen projects\' notes and design docs with the backed-up versions. A backup of the current state is taken first, so a restore can itself be undone.'),
+    picker, detail);
+  const r = await modal({ title: 'Restore from backup', wide: true, body, actions: [
+    { label: 'Cancel', value: null },
+    { label: 'Restore', primary: true, onClick: () => {
+      const projects = [...checks].filter(([, cb]) => cb.checked).map(([id]) => ({ id, root: roots[id] }));
+      if (!projects.length && !appCb.checked) { toast('Tick something to restore.', true); return false; }
+      const missing = projects.find((p) => !onPc.has(p.id) && !p.root);
+      if (missing) { toast('Choose a folder for each project that is not on this PC.', true); return false; }
+      return { app: appCb.checked, projects };
+    } }] });
+  if (!r) return;
+  const report = await guard(() => api.backup.restore(snap.path, r));
+  if (!report) return;
+  const done = [report.app ? 'app settings' : null, ...report.projects].filter(Boolean);
+  if (done.length) toast(`Restored ${done.join(', ')}.`);
+  if (report.errors.length) toast(`Not restored: ${report.errors.join('; ')}`, true);
+  state.prefs = await api.prefs.get();
+  state.storage = await api.storage.status();
+  if (appSettingsDialog.redraw) appSettingsDialog.redraw();
+  await reloadAfterDataChange();
+}
+
+// Project data was replaced underneath us (storage switch, restore): reload.
+async function reloadAfterDataChange() {
+  flushGdd();
+  state.gdd = null;
+  await refreshProjects();
+  state.library = await api.tools.library();
+  if (state.pid && state.projects.some((p) => p.id === state.pid)) await openProject(state.pid);
+  else if (state.projects[0]) await openProject(state.projects[0].id);
+  else render();
 }
 
 // ------------------------------------------------------------ installed on PC
@@ -1203,6 +1386,10 @@ async function addProjectDialog() {
   const name = h('input', { type: 'text', placeholder: 'Project name' });
   const engine = select(ENGINES, '');
   const desc = h('textarea', { placeholder: 'Optional' });
+  const shared = state.storage && state.storage.storage.mode === 'shared' ? (await guard(() => api.storage.sharedProjects())) || [] : [];
+  const link = shared.length ? select({ '': 'No: a new project, or this folder\'s own data', ...Object.fromEntries(shared.map((p) => [p.id, p.name + (p.engine ? ` (${p.engine})` : '')])) }, '', { onchange: () => {
+    for (const el of [name, engine, desc]) el.disabled = !!link.value;
+  } }) : null;
   const pick = h('button', { class: 'btn', onclick: async () => {
     const p = await guard(() => api.pickFolder());
     if (!p) return;
@@ -1212,13 +1399,14 @@ async function addProjectDialog() {
   } }, 'Choose folder…');
   const body = h('div', null,
     field('Project folder', h('div', { class: 'row' }, h('div', { style: 'flex:3;min-width:0' }, rootLabel), h('div', { style: 'flex:none' }, pick))),
+    link ? field('Use a project from the shared folder?', link) : null,
     field('Name', name), field('Engine', engine), field('Description', desc),
     h('p', { class: 'muted' }, 'The engine and tools are detected automatically after the first scan. If the folder already contains VG Builder data, it is picked up.'));
   const r = await modal({ title: 'Add project', body, actions: [
     { label: 'Cancel', value: null },
     { label: 'Add project', primary: true, onClick: () => {
       if (!root) { toast('Choose a folder first.', true); return false; }
-      return { root, name: name.value, engine: engine.value, description: desc.value };
+      return { root, name: name.value, engine: engine.value, description: desc.value, linkId: link && link.value ? link.value : undefined };
     } }] });
   if (!r) return;
   const id = await guard(() => api.projects.add(r));
@@ -1354,6 +1542,14 @@ function flushGdd() {
   const { pid, doc } = g;
   guard(() => api.gdd.save(pid, doc)).then((saved) => {
     g.saving = false;
+    if (saved && saved.conflict) {
+      // Someone else saved the doc meanwhile: show theirs (ours is kept as a copy).
+      g.doc = { title: saved.title, sections: saved.sections };
+      g.sel = g.doc.sections.some((s) => s.id === g.sel) ? g.sel : (g.doc.sections[0] || {}).id || null;
+      g.savedAt = saved.updatedAt;
+      if (state.gdd === g && state.view === 'design' && state.pid === pid) renderMain();
+      return;
+    }
     if (saved) g.savedAt = saved.updatedAt;
     else g.dirty = true; // keep it marked so the next change retries
     updateGddStatus();
@@ -1651,6 +1847,12 @@ function onDiskChange(id) {
   rescan(true);
 }
 api.onProjectChanged(onDiskChange);
+api.onStorageStatus((s) => {
+  state.storage = s;
+  renderSidebar();
+  if (appSettingsDialog.redraw) appSettingsDialog.redraw();
+});
+api.onStorageNotice((text) => toast(text, true, 15000));
 
 (async function boot() {
   await guard(async () => {
@@ -1659,6 +1861,7 @@ api.onProjectChanged(onDiskChange);
     state.installed = await api.installed.get();
     state.appInfo = await api.appInfo();
     state.prefs = await api.prefs.get();
+    state.storage = await api.storage.status();
   });
   // First run (or a new PC): find installed engines in the background.
   if (!state.installed || !state.installed.at) scanInstalled();

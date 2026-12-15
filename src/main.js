@@ -25,6 +25,66 @@ function installedView() {
   };
 }
 const installer = require('./installer');
+const backup = require('./backup');
+
+const send = (channel, ...args) => win && !win.isDestroyed() && win.webContents.send(channel, ...args);
+const sendStatus = () => send('storage-status', store.storageStatus());
+
+// ------------------------------------------------------------ auto backup
+// After a change, back up once things have been quiet for a couple of
+// minutes, at most every 15 minutes, and at the latest 30 minutes after the
+// first unsaved change. A failed backup (e.g. share offline) retries later.
+const QUIET = 2 * 60e3;
+const MIN_GAP = 15 * 60e3;
+const MAX_WAIT = 30 * 60e3;
+const RETRY = 10 * 60e3;
+const auto = { timer: null, firstDirtyAt: 0, running: false };
+
+function scheduleBackup(delay) {
+  const b = store.config.backup;
+  if (!b.enabled || !b.dir) return;
+  const now = Date.now();
+  if (!auto.firstDirtyAt) auto.firstDirtyAt = now;
+  if (delay == null) {
+    const last = store.state.lastBackupAt ? Date.parse(store.state.lastBackupAt) : 0;
+    delay = Math.min(Math.max(QUIET, last + MIN_GAP - now), auto.firstDirtyAt + MAX_WAIT - now);
+  }
+  clearTimeout(auto.timer);
+  auto.timer = setTimeout(runBackup, Math.max(1000, delay));
+}
+
+async function runBackup(reason = 'automatic') {
+  if (auto.running) return null;
+  auto.running = true;
+  clearTimeout(auto.timer);
+  const dirtySince = auto.firstDirtyAt;
+  auto.firstDirtyAt = 0;
+  try {
+    const r = await backup.createBackup(store, { reason, appVersion: app.getVersion() });
+    store.state.lastBackupAt = r.manifest.createdAt;
+    store.state.lastBackupError = null;
+    return r;
+  } catch (e) {
+    store.state.lastBackupError = e.message;
+    if (reason === 'automatic') {
+      auto.firstDirtyAt = dirtySince || Date.now();
+      scheduleBackup(RETRY);
+    }
+    throw e;
+  } finally {
+    auto.running = false;
+    await store.saveState();
+    sendStatus();
+  }
+}
+
+// Shared storage: upload offline edits and pick up other PCs' changes.
+async function pollShared() {
+  if (!store || !store.isShared()) return;
+  const changed = await store.poll().catch(() => []);
+  for (const id of changed) send('project-changed', id);
+  sendStatus();
+}
 
 // Thumbnails and media previews are served through a private scheme that only
 // exposes files inside registered project folders.
@@ -207,6 +267,39 @@ const handlers = {
     await store.saveConfig();
     return installedView();
   },
+  'storage:status': () => store.storageStatus(),
+  'storage:pick': async () => {
+    const r = await dialog.showOpenDialog(win, { properties: ['openDirectory', 'createDirectory'] });
+    return r.canceled ? null : r.filePaths[0];
+  },
+  'storage:set': async (opts) => {
+    const report = await store.setStorage(opts || {});
+    return { report, status: store.storageStatus() };
+  },
+  'storage:sharedProjects': () => store.sharedProjects(),
+  'backup:set': async (patch) => {
+    await store.setBackup(patch || {});
+    if (!store.config.backup.enabled) clearTimeout(auto.timer);
+    return store.storageStatus();
+  },
+  'backup:now': async () => {
+    const r = await runBackup('manual');
+    return { path: r.path, status: store.storageStatus() };
+  },
+  'backup:list': () => backup.listBackups(store.config.backup.dir),
+  'backup:restore': async (snapPath, opts) => {
+    clearTimeout(auto.timer);
+    const report = await backup.restoreBackup(store, snapPath, opts || {}, { appVersion: app.getVersion() });
+    store.state.lastBackupAt = new Date().toISOString(); // the safety backup
+    await store.saveState();
+    return report;
+  },
+  'backup:open': async () => {
+    const dir = path.join(store.config.backup.dir, backup.BACKUP_DIR);
+    if (!fs.existsSync(dir)) throw new Error('No backups yet.');
+    const err = await shell.openPath(dir);
+    if (err) throw new Error(err);
+  },
   'prefs:get': () => store.config.prefs,
   'prefs:set': async (patch) => {
     const prefs = await store.setPrefs(patch);
@@ -299,6 +392,10 @@ app.whenReady().then(async () => {
   });
   store = new Store(app.getPath('userData'));
   await store.init();
+  store.on('change', () => scheduleBackup());
+  store.on('notice', (text) => send('storage-notice', text));
+  store.on('status', sendStatus);
+  setInterval(pollShared, 30e3);
   registerAssetProtocol();
   if (!process.argv.includes('--devtools')) Menu.setApplicationMenu(null);
   applyPrefs(); // before the window exists, so it opens in the right theme

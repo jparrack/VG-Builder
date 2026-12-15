@@ -263,3 +263,15 @@ textarea.gdd-body { flex: 1; min-height: 200px; resize: none; font: 14px/1.6 var
 .segmented button { border: 0; background: none; padding: 5px 14px; border-radius: 6px; cursor: pointer; color: var(--muted); }
 .segmented button:hover { color: var(--text); }
 .segmented button[aria-pressed="true"] { background: var(--panel-2); color: var(--text); box-shadow: 0 0 0 1px var(--line); }
+.pref-group { font-size: 11px; text-transform: uppercase; letter-spacing: .8px; color: var(--muted); margin: 22px 0 12px; padding-top: 14px; border-top: 1px solid var(--line); }
+.pref-group.first { margin-top: 0; padding-top: 0; border-top: 0; }
+.pref-path { display: flex; align-items: center; gap: 8px; margin-top: 10px; }
+.pref-path .mono { flex: 1; min-width: 0; }
+.pref-path .btn { flex: none; }
+.pref-status { font-size: 12px; color: var(--muted); margin-top: 8px; }
+.pref-status.ok { color: var(--ok); }
+.pref-status.warn { color: var(--warn); }
+.restore-row { display: flex; align-items: center; gap: 8px; padding: 5px 0; border-bottom: 1px solid var(--row-line); }
+.restore-row .mono { max-width: 260px; }
+.restore-row .btn { flex: none; }
+.side-foot .pill { font: inherit; font-size: 11px; }
