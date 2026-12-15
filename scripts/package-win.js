@@ -21,6 +21,73 @@ const argArch = process.argv.indexOf('--arch');
 const arch = argArch > 0 ? process.argv[argArch + 1] : process.arch;
 if (!['x64', 'arm64', 'ia32'].includes(arch)) throw new Error(`Unsupported arch: ${arch}`);
 
+// One-file installer: VG-Builder-Setup-<version>-win-<arch>.exe, made with
+// IExpress (built into Windows). It carries the zip and a small script that
+// unpacks it to %LOCALAPPDATA%\Temp and starts "VG Builder.exe", which shows
+// the usual Install / Update prompt. The unpacked copy is deleted by the
+// installed app on its next start (the "vgbuilder-update-" prefix).
+//
+// Unlike VG Builder.exe, the setup exe is a new unsigned file each release, so
+// Smart App Control decides on it case by case (cloud reputation). The zip is
+// still published for that case and for in-app updates.
+function buildSetupExe(zip, stageName) {
+  const iexpress = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'iexpress.exe');
+  if (!fs.existsSync(iexpress)) {
+    console.log('IExpress not found: skipping the setup exe.');
+    return;
+  }
+  // IExpress can't cope with spaces in paths (the project folder has one), so
+  // build in a space-free temp folder and move the result into dist/.
+  const work = path.join(require('node:os').tmpdir(), `vgbuilder-setup-build-${arch}`);
+  if (/\s/.test(work)) throw new Error(`The temp folder path has a space, which IExpress can't handle: ${work}`);
+  fs.rmSync(work, { recursive: true, force: true });
+  fs.mkdirSync(work, { recursive: true });
+  fs.copyFileSync(zip, path.join(work, 'VG-Builder.zip'));
+  fs.writeFileSync(path.join(work, 'setup.cmd'), [
+    '@echo off',
+    'setlocal',
+    `title VG Builder ${pkg.version} setup`,
+    'echo Preparing VG Builder setup, one moment...',
+    'set "D=%LOCALAPPDATA%\\Temp\\vgbuilder-update-setup-%RANDOM%%RANDOM%"',
+    'mkdir "%D%" || goto fail',
+    '"%SystemRoot%\\System32\\tar.exe" -xf "%~dp0VG-Builder.zip" -C "%D%" || goto fail',
+    `start "" "%D%\\${stageName}\\VG Builder.exe"`,
+    'exit /b 0',
+    ':fail',
+    'echo Setup could not unpack VG Builder. Download the .zip from the release page instead.',
+    'pause',
+    'exit /b 1',
+    '',
+  ].join('\r\n'));
+  const out = path.join(ROOT, 'dist', `VG-Builder-Setup-${pkg.version}-win-${arch}.exe`);
+  const built = path.join(work, 'setup.exe');
+  fs.rmSync(out, { force: true });
+  const sed = [
+    '[Version]', 'Class=IEXPRESS', 'SEDVersion=3',
+    '[Options]', 'PackagePurpose=InstallApp', 'ShowInstallProgramWindow=1', 'HideExtractAnimation=0',
+    'UseLongFileName=1', 'InsideCompressed=0', 'CAB_FixedSize=0', 'CAB_ResvCodeSigning=0', 'RebootMode=N',
+    'InstallPrompt=%InstallPrompt%', 'DisplayLicense=%DisplayLicense%', 'FinishMessage=%FinishMessage%',
+    'TargetName=%TargetName%', 'FriendlyName=%FriendlyName%', 'AppLaunched=%AppLaunched%',
+    'PostInstallCmd=%PostInstallCmd%', 'AdminQuietInstCmd=%AdminQuietInstCmd%', 'UserQuietInstCmd=%UserQuietInstCmd%',
+    'SourceFiles=SourceFiles',
+    '[Strings]', 'InstallPrompt=', 'DisplayLicense=', 'FinishMessage=',
+    `TargetName=${built}`, `FriendlyName=VG Builder ${pkg.version} setup`, 'AppLaunched=setup.cmd', // IExpress runs a bare .cmd; "cmd /c setup.cmd" silently does nothing
+    'PostInstallCmd=<None>', 'AdminQuietInstCmd=', 'UserQuietInstCmd=',
+    'FILE0="VG-Builder.zip"', 'FILE1="setup.cmd"',
+    '[SourceFiles]', `SourceFiles0=${work}\\`,
+    '[SourceFiles0]', '%FILE0%=', '%FILE1%=',
+    '',
+  ].join('\r\n');
+  const sedFile = path.join(work, 'setup.sed');
+  fs.writeFileSync(sedFile, sed, 'ascii');
+  console.log('Building setup exe with IExpress…');
+  execFileSync(iexpress, ['/N', '/Q', sedFile], { windowsHide: true });
+  if (!fs.existsSync(built)) throw new Error('IExpress did not produce the setup exe.');
+  fs.copyFileSync(built, out);
+  fs.rmSync(work, { recursive: true, force: true });
+  console.log(`Wrote ${out} (${(fs.statSync(out).size / 1048576).toFixed(1)} MB)`);
+}
+
 const sha256 = (f) => crypto.createHash('sha256').update(fs.readFileSync(f)).digest('hex');
 const tar = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe');
 
@@ -91,6 +158,8 @@ async function electronDist() {
   const sum = sha256(zip);
   fs.writeFileSync(sumFile, `${sum}  ${path.basename(zip)}\n`);
   console.log(`Wrote ${sumFile}\nsha256 ${sum}`);
+
+  buildSetupExe(zip, name);
 })().catch((e) => {
   console.error(e.message || e);
   process.exit(1);

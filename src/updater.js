@@ -247,8 +247,13 @@ class Updater extends EventEmitter {
   cleanupLeftovers() {
     setTimeout(async () => {
       const tmp = os.tmpdir();
+      const self = path.resolve(process.execPath).toLowerCase();
       for (const name of await fsp.readdir(tmp).catch(() => [])) {
-        if (name.startsWith(TMP_PREFIX)) await fsp.rm(path.join(tmp, name), { recursive: true, force: true }).catch(() => {});
+        if (!name.startsWith(TMP_PREFIX)) continue;
+        const dir = path.join(tmp, name);
+        // Never delete the copy we're running from (setup's "Run without installing").
+        if (self.startsWith(path.resolve(dir).toLowerCase() + path.sep)) continue;
+        await fsp.rm(dir, { recursive: true, force: true }).catch(() => {});
       }
     }, 60e3);
   }

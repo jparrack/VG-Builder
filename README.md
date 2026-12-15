@@ -59,12 +59,14 @@ Any folder works: a network (Samba) share or mapped drive, or a Dropbox, OneDriv
 
 ## Install on another PC (e.g. a laptop)
 
-1. On this PC, run `npm run package`. It writes `dist/VG-Builder-<version>-win-x64.zip`. For an ARM laptop (Snapdragon), run `npm run package:arm64` instead.
-2. Copy the zip to the laptop. On the laptop, right-click it, choose **Extract All**, and open the extracted folder.
-3. Double-click **VG Builder.exe** and choose **Install**. It installs per-user to `%LOCALAPPDATA%\Programs\VG Builder` and adds Start menu and desktop shortcuts and an entry in Settings > Apps. No admin rights are needed.
-4. To update later, do the same with a newer zip and choose **Update**. To uninstall, use Settings > Apps > VG Builder.
+**Easiest: the setup exe.** Download `VG-Builder-Setup-<version>-win-x64.exe` from the GitHub release (or build it with `npm run package`). Double-click it and choose **Install**. It installs per-user to `%LOCALAPPDATA%\Programs\VG Builder`, adds Start menu and desktop shortcuts and an entry in Settings > Apps, and needs no admin rights. You can delete the setup file afterwards. Running a newer setup offers **Update**; to uninstall, use Settings > Apps > VG Builder.
 
-**Why it's built this way:** `VG Builder.exe` is the official Electron executable, renamed but byte-for-byte unchanged (the package script verifies the hash). Windows Smart App Control trusts that file by reputation. Installers that edit the exe (such as electron-builder's NSIS) produce an unknown, unsigned file, which Smart App Control blocks. The trade-off is that the exe shows Electron's icon and file details. Code-signing would remove that limit.
+**If Windows blocks the setup exe, use the zip:**
+1. Get `VG-Builder-<version>-win-x64.zip` from the release. For an ARM laptop (Snapdragon), use the `win-arm64` zip, built with `npm run package:arm64`.
+2. Right-click the zip, choose **Extract All** and open the extracted folder.
+3. Double-click **VG Builder.exe** and choose **Install**.
+
+**Why there are two downloads:** `VG Builder.exe` is the official Electron executable, renamed but byte-for-byte unchanged (the package script verifies the hash), and Windows Smart App Control always trusts it by reputation. The setup exe is a self-extractor made with Windows' built-in IExpress. It is a new, unsigned file for every release, so Smart App Control decides on it case by case. In testing it was allowed, but that isn't guaranteed. The setup only unpacks the zip to `%LOCALAPPDATA%\Temp` and starts `VG Builder.exe`; the installed app deletes that temporary copy later. Installers that edit the exe itself (such as electron-builder's NSIS) were blocked. Code-signing would remove all of this.
 
 Command line: `"VG Builder.exe" --install --silent` and `--uninstall --silent`.
 
@@ -81,9 +83,9 @@ Copies running from source (`npm start`) only link to the release page.
 ### Publishing a release
 
 1. Bump `version` in `package.json`, commit and push.
-2. Run `npm run package`. It writes `dist/VG-Builder-<version>-win-x64.zip` and `…zip.sha256`.
+2. Run `npm run package` (about 2 minutes). It writes three files to `dist/`: `VG-Builder-Setup-<version>-win-x64.exe`, `VG-Builder-<version>-win-x64.zip` and `…zip.sha256`.
 3. On GitHub, go to **Releases > Draft a new release** and create the tag `v<version>`, e.g. `v0.4.0`. Write the notes, which the app shows under "What's new".
-4. Attach the `.zip` and the `.zip.sha256`, then publish. Don't mark it as a pre-release, because the app only sees the latest full release.
+4. Attach all three files, then publish. Don't mark it as a pre-release, because the app only sees the latest full release. The setup exe is for new installs; in-app updates use the zip.
 
 The app installs an update only if it can verify the checksum: GitHub's own digest of the asset, the `.sha256` file, or a line in the notes containing the hash. Otherwise it only offers the release page. For ARM PCs, also attach the zip from `npm run package:arm64` and its `.sha256`.
 
