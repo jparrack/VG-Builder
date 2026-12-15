@@ -13,7 +13,7 @@ A Windows desktop app that tracks the **assets** and the **tools** used in your 
   - Keyboard: Ctrl+] / Ctrl+[ indent and outdent lines, and Ctrl+Z / Ctrl+Y undo and redo per section. Tab moves to the next control.
   - Saves automatically to `.vgbuilder/gdd.json`. Copy it, or export it as a `.md` file.
   - With a shared folder, it picks up another PC's save while it's open. If you have unsaved edits, it asks first.
-- **Asset browser**: grid and list views, image thumbnails, audio and video previews, search, and filters (type, status, origin, tag, issues). Ctrl/Shift-click selects several items for batch edits.
+- **Asset browser**: grid and list views, image thumbnails, audio and video previews, search, and filters (type, status, origin, tag, issues). Ctrl/Shift-click (or Ctrl+A) selects several items for batch edits. Each batch edit shows what it changed with an **Undo** button, and Ctrl+Z undoes batch edits newest first (the last 20 for the open project). Undo puts back only the fields that edit changed.
   - Art comes first: images, models, materials and audio lead the list, and code, config and docs are hidden until you click "Show code & doc files" (any search or filter shows them too). Sort by art first, folder, name or recently changed.
   - Source files the app can't draw (`.aseprite`, `.kra`, `.psd`, `.blend`…) show the image exported from them: same name (`sky_bg.kra` → `sky_bg.png`) or a name that starts with it (`hero.aseprite` → `hero_run.png`).
 - **Asset metadata**:
@@ -27,6 +27,7 @@ A Windows desktop app that tracks the **assets** and the **tools** used in your 
   - DCC, art and audio apps, from file types (`.blend`, `.psd`, `.spp`, `.kra`, `.aseprite`, `.flp`, …)
   - Unreal plugins, npm libraries, Git, Git LFS, Perforce and Plastic SCM
 - **Health checks**: flags missing files (renamed or moved files can be relinked), third-party assets with no license, and tools with no license.
+- **Release check** (top of Credits & Licenses): answers "can we ship?". Things to fix before release: third-party assets with no license, assets needing attribution with no author, missing tracked files, placeholder assets, and tools with no license. Things worth checking: assets in progress or in review, deprecated assets, and third-party assets with no source link. Each row's **Show** opens exactly those assets, and **Copy report** copies the result as a Markdown checklist.
 - **Credits and licenses export**: Markdown credits, plus CSV files for assets and tools.
 - **Installed engines and tools on this PC** (sidebar, under "This PC"): finds the following.
   - Unreal Engine: Epic Games Launcher installs and source builds, with the exact version read from `Build.version`

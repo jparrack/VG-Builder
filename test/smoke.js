@@ -63,6 +63,33 @@ const { scanProject, detectTools } = require('../src/scanner');
   await store.upsertExternal(id, { name: 'Forest Pack', origin: 'purchased', category: 'model' });
   await store.saveProject(id);
 
+  // Undo of a batch edit restores only the fields the batch changed.
+  m = await store.getProject(id);
+  const ext = m.external[0];
+  const snapOf = (meta, rels, fields) => ({
+    fields,
+    assets: Object.fromEntries(rels.map((r) => [r, meta.assets[r] ? JSON.parse(JSON.stringify(meta.assets[r])) : null])),
+    external: { [ext.id]: JSON.parse(JSON.stringify(ext)) },
+  });
+  const batch = ['Art/Concepts/hero.png', 'Audio/theme_v2.wav', 'Content/Props/barrel.fbx'];
+  const before = JSON.parse(JSON.stringify(m.assets));
+  let snap = snapOf(m, batch, ['status']);
+  await store.updateAssets(id, batch, { status: 'approved' });
+  await store.upsertExternal(id, { ...ext, status: 'approved' });
+  await store.updateAssets(id, ['Art/Concepts/hero.png'], { notes: 'written after the batch' }); // unrelated later edit
+  m = await store.restoreAssets(id, snap, 'Undid: Set status');
+  assert.equal(m.assets['Art/Concepts/hero.png'].status, before['Art/Concepts/hero.png'].status, 'status restored');
+  assert.equal(m.assets['Art/Concepts/hero.png'].notes, 'written after the batch', 'later edit to another field kept');
+  assert.equal(m.assets['Content/Props/barrel.fbx'], undefined, 'metadata created by the batch removed again');
+  assert.equal(m.external[0].status, undefined, 'external asset restored');
+  assert.equal(m.activity[0].text, 'Undid: Set status');
+  snap = snapOf(m, batch, ['tags']);
+  await store.updateAssets(id, batch, { removeTags: ['hero'] });
+  m = await store.restoreAssets(id, snap, 'Undid: Removed #hero');
+  assert.deepEqual(m.assets['Art/Concepts/hero.png'].tags, ['hero', 'concept'], 'tags back in their order');
+  assert.deepEqual(m.assets['Audio/theme_v2.wav'].tags, ['hero']);
+  assert.throws(() => store.restoreAssets(id, { fields: ['name'] }), /Nothing to undo/, 'only asset fields can be restored');
+
   // Metadata persisted inside the project and re-linkable by a fresh store.
   const onDisk = JSON.parse(fs.readFileSync(path.join(proj, '.vgbuilder', 'project.json'), 'utf8'));
   assert.equal(onDisk.external[0].name, 'Forest Pack');

@@ -648,6 +648,35 @@ class Store extends EventEmitter {
     });
   }
 
+  // Undo a batch edit: put back the listed fields of each asset as they were
+  // in the snapshot taken before it. Other fields (notes, later edits to
+  // fields the batch didn't touch) are left alone.
+  // snap: { fields: [...], assets: { rel: meta | null }, external: { id: meta } }
+  restoreAssets(id, snap, note) {
+    const fields = strList(snap && snap.fields).filter((f) => ASSET_FIELDS.includes(f));
+    if (!fields.length) throw new Error('Nothing to undo.');
+    const put = (target, prev) => {
+      const p = cleanAssetFields(prev && typeof prev === 'object' ? prev : {});
+      for (const f of fields) {
+        if (f in p) target[f] = p[f];
+        else delete target[f];
+      }
+    };
+    return this.mutate(id, (m) => {
+      for (const [rel, prev] of Object.entries((snap && snap.assets) || {})) {
+        const cur = { ...(m.assets[rel] || {}) };
+        put(cur, prev);
+        if (isEmptyAsset(cur)) delete m.assets[rel];
+        else m.assets[rel] = cur;
+      }
+      for (const [xid, prev] of Object.entries((snap && snap.external) || {})) {
+        const x = m.external.find((e) => e.id === xid);
+        if (x) put(x, prev);
+      }
+      this.log(m, str(note, 500) || 'Undid a batch edit');
+    });
+  }
+
   forgetAssets(id, rels) {
     return this.mutate(id, (m) => {
       for (const rel of strList(rels)) delete m.assets[rel];

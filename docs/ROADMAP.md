@@ -39,18 +39,21 @@ Tell users when a newer version is on GitHub, and make updating one click.
 
 ## 2. High priority (from the UX review)
 
-- **Undo:** batch edits apply at once to every selected asset, with no undo
-  (`batchDetail` in `src/renderer/app.js`). Add undo for at least the last
-  action. The Activity log already records changes and could drive it. At
-  minimum, confirm what changed: "Set status on 412 assets. Undo".
-- **Keyboard navigation:** asset tiles, list rows and tool rows are
-  click-only `div`/`tr` elements. Make them focusable, add arrow keys,
-  Enter to open, Space to select, and Shift/Ctrl+arrows to extend the
-  selection.
-- **Media preview restarts on edit:** any edit in the detail pane rebuilds it
-  (`renderDetail` replaces its children), so a playing audio or video preview
-  stops. Update the fields in place, or keep the preview element when the
-  same item is re-rendered.
+- ~~**Undo:**~~ done. Every batch edit shows a notice with what it changed
+  ("Set status to Approved on 412 assets") and an Undo button. Ctrl+Z undoes
+  batch edits newest first, keeping the last 20 for the open project. Only the
+  fields that edit changed are put back, and each undo is recorded in
+  Activity. The history is kept in memory, so it doesn't survive restarting
+  the app. Single-asset edits have no undo yet.
+- ~~**Keyboard navigation:**~~ done. One asset is in the Tab order. Arrow
+  keys move and select (in the grid, Up/Down move a whole row), Home/End
+  jump, Shift+arrows select a range, and Ctrl+arrows move without selecting.
+  Space selects, Ctrl+Space adds or removes one, and Enter opens the file.
+  Moving past the last loaded item loads more. In the tools table, Up/Down
+  move and Enter edits.
+- ~~**Media preview restarts on edit:**~~ done. When the detail pane is
+  redrawn for the same asset, it keeps the existing preview element, so
+  audio and video keep playing and images don't flicker.
 
 ## 3. Medium priority
 
@@ -104,3 +107,15 @@ Tell users when a newer version is on GitHub, and make updating one click.
   window regains focus. With no unsaved edits it reloads; otherwise a banner
   offers "Load newer version" or "Keep editing".
 - An unreachable network share can take up to 5 s to time out per check.
+
+## 6. New features
+
+- ~~**Release check**~~ done. A panel at the top of Credits & Licenses lists
+  what blocks a release (unlicensed third-party assets, attribution without
+  an author, missing files, placeholders, tools without a license) and what
+  is worth checking (WIP or in review, deprecated, no source link). Each row
+  links to exactly those assets. "Copy report" copies a Markdown checklist.
+- Ideas not started:
+  - Duplicate detection (identical files in several folders).
+  - Per-asset change history from the Activity log.
+  - Design doc export to PDF.

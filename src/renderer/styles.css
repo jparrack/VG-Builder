@@ -396,3 +396,21 @@ body.dropping::after {
 .tile .meta { overflow: hidden; }
 .tile .meta .nowrap, .tile .meta .status-tag { white-space: nowrap; flex: none; }
 .tile .meta .ellipsis { min-width: 0; }
+
+/* keyboard focus in the asset grid, asset list and tools table */
+.tile:focus-visible { outline: 2px solid var(--accent-line); outline-offset: 2px; }
+table.list tr:focus-visible { outline: 2px solid var(--accent-line); outline-offset: -2px; }
+.hint { font-size: 12px; }
+
+/* release check (Credits & Licenses) */
+.release-check { border-left: 4px solid var(--ok); }
+.release-check.blocked { border-left-color: var(--bad); }
+.release-check h3 { font-size: 17px; }
+.check-row { display: flex; align-items: baseline; gap: 10px; padding: 6px 0; border-top: 1px solid var(--row-line); }
+.check-mark { flex: none; width: 18px; text-align: center; font: 700 13px var(--display); }
+.check-row.pass .check-mark { color: var(--ok); }
+.check-row.block .check-mark { color: var(--bad); }
+.check-row.warn .check-mark { color: var(--warn); }
+.check-row.pass .check-text { color: var(--muted); }
+.check-text { flex: 1; }
+.check-row .linklike { flex: none; }

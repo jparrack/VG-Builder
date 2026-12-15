@@ -22,6 +22,7 @@ contextBridge.exposeInMainWorld('vg', {
     scan: (id) => call('assets:scan', id),
     update: (id, rels, patch) => call('assets:update', id, rels, patch),
     forget: (id, rels) => call('assets:forget', id, rels),
+    restore: (id, snap, note) => call('assets:restore', id, snap, note),
     relink: (id, from, to) => call('assets:relink', id, from, to),
   },
   gdd: {

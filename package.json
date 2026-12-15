@@ -1,7 +1,7 @@
 {
   "name": "vg-builder",
   "productName": "VG Builder",
-  "version": "0.4.2",
+  "version": "0.5.0",
   "description": "Track the assets and tools used in your video game projects.",
   "main": "src/main.js",
   "private": true,

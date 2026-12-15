@@ -67,6 +67,7 @@ const state = {
   appInfo: null,
   prefs: null, // { theme: 'system'|'dark'|'light', zoom }
   storage: null, // storage + backup status from the main process
+  undo: [], // batch edits that can be undone: { pid, snap, label }
 };
 
 // -------------------------------------------------------------------- helpers
@@ -95,10 +96,11 @@ const fmtDate = (t) => (t ? new Date(t).toLocaleString() : '');
 const assetUrl = (rel) => `vgasset://p/${encodeURIComponent(state.pid)}/${rel.split('/').map(encodeURIComponent).join('/')}`;
 const projectColor = (id) => `hsl(${[...id].reduce((a, c) => a + c.charCodeAt(0), 0) % 360} 60% 55%)`;
 
-// action: optional { label, onClick } shown as a button in the notice.
+// action: optional { label, onClick } shown as a button in the notice. The
+// notice closes after the action, unless onClick returns false.
 function toast(msg, isError, ms, action) {
   const t = h('div', { class: 'toast' + (isError ? ' error' : '') }, h('span', null, msg),
-    action ? h('button', { class: 'linklike toast-action', onclick: () => { t.remove(); action.onClick(); } }, action.label) : null);
+    action ? h('button', { class: 'linklike toast-action', onclick: async () => { if ((await action.onClick()) !== false) t.remove(); } }, action.label) : null);
   $('#toasts').append(t);
   setTimeout(() => t.remove(), ms || (action ? 8000 : isError ? 6000 : 2500));
 }
@@ -228,7 +230,8 @@ state.showNonArt = uiPref('showNonArt', false) === true;
 // Code/docs are hidden only in the plain view: any search or filter shows them.
 function nonArtHidden() {
   const f = state.filters;
-  return !state.showNonArt && !f.q.trim() && !f.cat && !f.only;
+  // Any search or filter shows them, so a filtered count is never short.
+  return !state.showNonArt && !f.q.trim() && !f.cat && !f.only && !f.status && !f.origin && !f.tag;
 }
 
 function sortAssets(items) {
@@ -285,6 +288,10 @@ function filteredItems() {
     if (f.only === 'external' && it.kind !== 'external') return false;
     if (f.only === 'missing' && it.kind !== 'missing') return false;
     if (f.only === 'issues' && !hasIssue(it)) return false;
+    if (f.only === 'unlicensed' && !(it.kind !== 'missing' && THIRD_PARTY.has(m.origin) && !m.license)) return false;
+    if (f.only === 'noauthor' && !(it.kind !== 'missing' && m.attribution && !m.author)) return false;
+    if (f.only === 'unfinished' && !(it.kind !== 'missing' && (m.status === 'wip' || m.status === 'review'))) return false;
+    if (f.only === 'nosource' && !(it.kind !== 'missing' && THIRD_PARTY.has(m.origin) && !m.sourceUrl)) return false;
     if (q) {
       const hay = [it.name, it.rel, m.author, m.notes, m.license, ...(m.tags || [])].join(' ').toLowerCase();
       if (!q.split(/\s+/).every((w) => hay.includes(w))) return false;
@@ -317,6 +324,7 @@ async function openProject(id) {
   flushGdd();
   state.gdd = null;
   state.page = 'project';
+  if (state.pid !== id) state.undo = [];
   state.pid = id;
   state.meta = null;
   state.scan = null;
@@ -377,6 +385,64 @@ function updateItems(items, patch) {
     }
     return meta;
   })());
+}
+
+// ------------------------------------------------------------ batch undo
+// Each batch edit keeps a copy of the fields it changes, so it can be put
+// back from the notice's Undo button or with Ctrl+Z. Per project, last 20.
+const UNDO_LIMIT = 20;
+const PATCH_FIELDS = { status: 'status', origin: 'origin', author: 'author', license: 'license', addTags: 'tags', removeTags: 'tags', addToolIds: 'toolIds' };
+
+function describeBatch(patch, n) {
+  const what = `${n.toLocaleString()} asset${n === 1 ? '' : 's'}`;
+  if ('status' in patch) return patch.status ? `Set status to ${(STATUSES[patch.status] || { label: patch.status }).label} on ${what}` : `Cleared the status of ${what}`;
+  if ('origin' in patch) return patch.origin ? `Set origin to ${ORIGINS[patch.origin] || patch.origin} on ${what}` : `Cleared the origin of ${what}`;
+  if ('author' in patch) return `Set author to "${patch.author}" on ${what}`;
+  if ('license' in patch) return `Set license to "${patch.license}" on ${what}`;
+  if (patch.addTags) return `Added #${patch.addTags.join(' #')} to ${what}`;
+  if (patch.removeTags) return `Removed #${patch.removeTags.join(' #')} from ${what}`;
+  if (patch.addToolIds) {
+    const names = patch.addToolIds.map((id) => (state.meta.tools.find((t) => t.id === id) || { name: 'a tool' }).name);
+    return `Linked ${names.join(', ')} to ${what}`;
+  }
+  return `Edited ${what}`;
+}
+
+async function batchEdit(items, patch) {
+  const fields = [...new Set(Object.keys(patch).map((k) => PATCH_FIELDS[k]).filter(Boolean))];
+  const snap = { fields, assets: {}, external: {} };
+  for (const it of items) {
+    const m = itemMetaOf(it);
+    const copy = Object.keys(m).length ? JSON.parse(JSON.stringify(m)) : null;
+    if (it.kind === 'external') snap.external[it.ext_.id] = copy;
+    else snap.assets[it.rel] = copy;
+  }
+  const pid = state.pid;
+  const label = describeBatch(patch, items.length);
+  const meta = await updateItems(items, patch);
+  if (!meta || !fields.length) return meta;
+  const entry = { pid, snap, label };
+  state.undo.push(entry);
+  if (state.undo.length > UNDO_LIMIT) state.undo.shift();
+  toast(`${label}.`, false, 10000, { label: 'Undo', onClick: () => undoBatch(entry) });
+  return meta;
+}
+
+// entry: the edit a notice's Undo button belongs to. Undo goes newest first:
+// putting back an older edit's values would overwrite a later edit to them.
+async function undoBatch(entry) {
+  const top = state.undo[state.undo.length - 1];
+  if (entry && entry !== top) {
+    const pending = state.undo.includes(entry);
+    toast(pending ? 'Undo the later batch edits first: press Ctrl+Z.' : 'That edit was already undone.', true);
+    return pending ? false : undefined; // keep the notice while its Undo can still apply
+  }
+  const u = state.undo.pop();
+  if (!u) return toast('No batch edit to undo.');
+  if (u.pid !== state.pid) return; // the stack is cleared on project switch
+  const meta = await applyMeta(api.assets.restore(u.pid, u.snap, `Undid: ${u.label}`));
+  if (meta) toast(`Undone: ${u.label}.`);
+  else state.undo.push(u); // failed: keep it so it can be retried
 }
 
 // --------------------------------------------------------------------- render
@@ -500,10 +566,19 @@ const SHORTCUTS = [
     ['?', 'Show this list'],
   ]],
   ['Assets', [
+    ['Arrow keys', 'Move between assets and select (Home / End: first / last)'],
+    ['Shift+arrows', 'Select a range'],
+    ['Ctrl+arrows, Ctrl+Space', 'Move without selecting, then add or remove one'],
+    ['Enter', 'Open the file in its usual app'],
     ['Ctrl+A', 'Select every asset that matches the filters'],
+    ['Ctrl+Z', 'Undo the last change made to several assets at once'],
     ['Ctrl+click', 'Add or remove one asset from the selection'],
     ['Shift+click', 'Select a range of assets'],
     ['Double-click', 'Open the file in its usual app'],
+  ]],
+  ['Tools', [
+    ['Up / Down', 'Move between tools'],
+    ['Enter', 'Edit the tool'],
   ]],
   ['Design Doc', [
     ['Ctrl+S', 'Save now (it also saves by itself)'],
@@ -1167,7 +1242,7 @@ function assetToolbar() {
     select({ '': 'Any status', '-': 'No status', ...Object.fromEntries(Object.entries(STATUSES).filter(([k]) => k).map(([k, v]) => [k, v.label])) }, f.status, { onchange: set('status'), class: on(f.status) }),
     select({ '': 'Any origin', thirdparty: 'All third-party', '-': 'Unspecified', ...Object.fromEntries(Object.entries(ORIGINS).filter(([k]) => k)) }, f.origin, { onchange: set('origin'), class: on(f.origin) }),
     select({ '': 'Any tag', ...Object.fromEntries(allTags().map((t) => [t, '#' + t])) }, f.tag, { onchange: set('tag'), class: on(f.tag) }),
-    select({ '': 'All items', tracked: 'With metadata', external: 'External only', missing: 'Missing files', issues: 'Has issues' }, f.only, { onchange: set('only'), class: on(f.only) }),
+    select({ '': 'All items', tracked: 'With metadata', external: 'External only', missing: 'Missing files', issues: 'Has issues', unlicensed: 'Third-party, no license', noauthor: 'Needs an author for credits', unfinished: 'WIP or in review', nosource: 'Third-party, no source link' }, f.only, { onchange: set('only'), class: on(f.only) }),
     active ? h('button', { class: 'btn', title: 'Show all assets again', onclick: () => {
       Object.assign(f, { q: '', cat: '', status: '', origin: '', tag: '', only: '' });
       state.limit = PAGE;
@@ -1218,7 +1293,76 @@ function badge(cat, item) {
   return h('div', { class: 'type-badge', title: item.ext ? `${item.ext} file` : cat.label, style: `background:color-mix(in srgb, ${cat.color} 20%, var(--panel));color:color-mix(in srgb, ${cat.color} 72%, var(--text))` }, item.ext ? extLabel(item.ext) : cat.badge);
 }
 
+// ---------------------------------------------------- keyboard navigation
+// One item in the grid/list is in the Tab order (the "focus item"); arrow
+// keys move from there, like File Explorer.
+function focusItem(key) {
+  const el = key && document.querySelector(`#main [data-key="${CSS.escape(key)}"]`);
+  if (!el) return;
+  el.focus({ preventScroll: true });
+  el.scrollIntoView({ block: 'nearest' });
+}
+
+function gridColumns(container) {
+  const els = [...container.children];
+  if (!els.length) return 1;
+  const top = els[0].offsetTop;
+  const n = els.findIndex((el) => el.offsetTop !== top);
+  return n > 0 ? n : els.length;
+}
+
+function openItem(it) {
+  if (it.kind === 'file') guard(() => api.shell.open(state.pid, it.rel));
+  else if (it.kind === 'external') externalDialog(it.ext_);
+}
+
+// items: every asset that matches the filters, in display order.
+function onAssetKey(e, items) {
+  const cur = e.target.closest('[data-key]');
+  if (!cur || e.altKey) return;
+  const i = items.findIndex((x) => x.key === cur.dataset.key);
+  if (i < 0) return;
+  const grid = state.layout === 'grid';
+  const cols = grid ? gridColumns(e.currentTarget) : 1;
+  let j;
+  switch (e.key) {
+    case 'ArrowRight': if (!grid) return; j = i + 1; break;
+    case 'ArrowLeft': if (!grid) return; j = i - 1; break;
+    case 'ArrowDown': j = i + cols; break;
+    case 'ArrowUp': j = i - cols; break;
+    case 'Home': j = 0; break;
+    case 'End': j = items.length - 1; break;
+    case 'Enter':
+      e.preventDefault();
+      openItem(items[i]);
+      return;
+    case ' ':
+      e.preventDefault();
+      onItemClick({ ctrlKey: e.ctrlKey, shiftKey: e.shiftKey }, items, items[i]);
+      return;
+    default:
+      return;
+  }
+  e.preventDefault();
+  j = Math.max(0, Math.min(items.length - 1, j));
+  const target = items[j];
+  if (j >= state.limit) state.limit = j + PAGE; // walked off the end: load more
+  state.focusKey = target.key;
+  if (e.shiftKey && state.anchor) {
+    const a = items.findIndex((x) => x.key === state.anchor);
+    if (!e.ctrlKey) state.selected.clear();
+    if (a >= 0) for (let k = Math.min(a, j); k <= Math.max(a, j); k++) state.selected.add(items[k].key);
+  } else if (!e.ctrlKey) {
+    state.selected = new Set([target.key]);
+    state.anchor = target.key;
+  }
+  renderMain();
+  renderDetail();
+  focusItem(target.key);
+}
+
 function onItemClick(e, items, item) {
+  state.focusKey = item.key;
   if (e.shiftKey && state.anchor) {
     const a = items.findIndex((i) => i.key === state.anchor);
     const b = items.findIndex((i) => i.key === item.key);
@@ -1235,6 +1379,7 @@ function onItemClick(e, items, item) {
   }
   renderMain();
   renderDetail();
+  focusItem(item.key);
 }
 function select1(key) {
   state.selected = new Set([key]);
@@ -1275,11 +1420,21 @@ function viewAssets() {
     ];
   };
   const statusDot = (m) => (m.status ? h('span', { class: 'status-dot', title: STATUSES[m.status] ? STATUSES[m.status].label : m.status, style: `background:${(STATUSES[m.status] || STATUSES['']).color}` }) : null);
+  // The one item in the Tab order: the last one used, else the first shown.
+  const tabKey = shown.some((it) => it.key === state.focusKey) ? state.focusKey : shown[0].key;
+  const itemAttrs = (it, cls) => ({
+    class: cls + (state.selected.has(it.key) ? ' selected' : ''),
+    'data-key': it.key,
+    tabindex: it.key === tabKey ? '0' : '-1',
+    'aria-selected': String(state.selected.has(it.key)),
+    onclick: (e) => onItemClick(e, items, it),
+    ondblclick: () => openItem(it),
+  });
   let body;
   if (state.layout === 'grid') {
-    body = h('div', { class: 'grid' }, shown.map((it) => {
+    body = h('div', { class: 'grid', role: 'listbox', 'aria-multiselectable': 'true', 'aria-label': 'Assets', onkeydown: (e) => onAssetKey(e, items) }, shown.map((it) => {
       const m = itemMetaOf(it);
-      return h('div', { class: 'tile' + (state.selected.has(it.key) ? ' selected' : ''), title: it.rel || it.name, onclick: (e) => onItemClick(e, items, it), ondblclick: () => it.kind === 'file' && guard(() => api.shell.open(state.pid, it.rel)) },
+      return h('div', { ...itemAttrs(it, 'tile'), role: 'option', title: it.rel || it.name },
         h('div', { class: 'thumb' }, thumbFor(it)),
         h('div', { class: 'flags' }, flags(it)),
         h('div', { class: 'label' }, h('div', { class: 'name' }, it.name),
@@ -1288,10 +1443,10 @@ function viewAssets() {
   } else {
     body = h('table', { class: 'list' },
       h('thead', null, h('tr', null, ['Name', 'Folder', 'Type', 'Status', 'Origin', 'Tags', 'Size', 'Modified'].map((c) => h('th', null, c)))),
-      h('tbody', null, shown.map((it) => {
+      h('tbody', { onkeydown: (e) => onAssetKey(e, items) }, shown.map((it) => {
         const m = itemMetaOf(it);
         const dir = it.rel.includes('/') ? it.rel.slice(0, it.rel.lastIndexOf('/')) : '';
-        return h('tr', { class: 'clickable' + (state.selected.has(it.key) ? ' selected' : ''), onclick: (e) => onItemClick(e, items, it), ondblclick: () => it.kind === 'file' && guard(() => api.shell.open(state.pid, it.rel)) },
+        return h('tr', itemAttrs(it, 'clickable'),
           h('td', null, h('div', { class: 'name-cell' }, statusDot(m), h('span', null, it.name), flags(it))),
           h('td', { class: 'muted ellipsis', style: 'max-width:240px' }, dir),
           h('td', { class: 'nowrap', title: (CATEGORIES[it.category] || CATEGORIES.other).label }, (CATEGORIES[it.category] || CATEGORIES.other).short),
@@ -1304,7 +1459,8 @@ function viewAssets() {
   }
   return [
     h('div', { class: 'muted row', style: 'margin-bottom:10px;gap:12px;flex-wrap:wrap' },
-      h('span', { style: 'flex:none' }, `${items.length.toLocaleString()} item(s)` + (state.selected.size ? `, ${state.selected.size} selected (Ctrl/Shift-click to multi-select)` : '')),
+      h('span', { style: 'flex:none' }, `${items.length.toLocaleString()} item(s)` + (state.selected.size ? `, ${state.selected.size} selected` : '')),
+      h('span', { class: 'hint', style: 'flex:none' }, 'Ctrl/Shift-click or Shift+arrows to select several. Double-click or Enter opens.'),
       hiddenNonArt ? h('span', { style: 'flex:none' }, toggleNonArt(true))
         : state.showNonArt && !NON_ART.has(state.filters.cat) ? h('span', { style: 'flex:none' }, toggleNonArt(false)) : null),
     body,
@@ -1330,7 +1486,14 @@ function renderDetail() {
   const sameItem = pane.dataset.key === [...state.selected].join('|');
   const scroll = pane.scrollTop;
   pane.dataset.key = [...state.selected].join('|');
-  pane.replaceChildren(items.length === 1 ? singleDetail(items[0]) : batchDetail(items));
+  const next = items.length === 1 ? singleDetail(items[0]) : batchDetail(items);
+  // Same asset redrawn after an edit: keep its preview element, so a playing
+  // sound or video carries on (and images don't flicker). Moving it within
+  // this task doesn't pause it; only staying detached would.
+  const oldPreview = sameItem && items.length === 1 ? pane.querySelector('.detail-preview') : null;
+  const newPreview = oldPreview && next.querySelector('.detail-preview');
+  if (newPreview) newPreview.replaceWith(oldPreview);
+  pane.replaceChildren(next);
   if (sameItem) {
     pane.scrollTop = scroll;
     const el = fk && pane.querySelector(`[data-fk="${CSS.escape(fk)}"]`);
@@ -1406,7 +1569,7 @@ function singleDetail(item) {
 }
 
 function batchDetail(items) {
-  const save = (patch) => updateItems(items, patch);
+  const save = (patch) => batchEdit(items, patch);
   const files = items.filter((i) => i.kind === 'file').length;
   return h('div', { class: 'detail' },
     h('h2', null, `${items.length} items selected`),
@@ -1480,7 +1643,17 @@ function viewTools() {
   if (!tools.length) return [head, h('div', { class: 'empty' }, h('h2', null, 'No tools yet'), h('p', null, 'Use "Detect tools" to scan the project, or add them yourself.'))];
   return [head, h('table', { class: 'list' },
     h('thead', null, h('tr', null, ['Tool', 'Category', 'Version', 'License', 'Cost', 'Used for', 'Assets'].map((c) => h('th', null, c)))),
-    h('tbody', null, tools.map((t) => h('tr', { class: 'clickable' + (state.toolSel === t.id ? ' selected' : ''), onclick: () => { state.toolSel = t.id; render(); }, ondblclick: () => toolDialog(t) },
+    h('tbody', { onkeydown: (e) => {
+      const i = tools.findIndex((t) => t.id === e.target.dataset.key);
+      if (i < 0) return;
+      if (e.key === 'Enter') { e.preventDefault(); toolDialog(tools[i]); return; }
+      const j = { ArrowDown: i + 1, ArrowUp: i - 1, Home: 0, End: tools.length - 1 }[e.key];
+      if (j == null) return;
+      e.preventDefault();
+      state.toolSel = tools[Math.max(0, Math.min(tools.length - 1, j))].id;
+      render();
+      focusItem(state.toolSel);
+    } }, tools.map((t, idx) => h('tr', { class: 'clickable' + (state.toolSel === t.id ? ' selected' : ''), 'data-key': t.id, tabindex: (state.toolSel ? state.toolSel === t.id : idx === 0) ? '0' : '-1', onclick: () => { state.toolSel = t.id; render(); focusItem(t.id); }, ondblclick: () => toolDialog(t) },
       h('td', null, h('strong', null, t.name), t.source === 'detected' ? h('span', { class: 'pill', style: 'margin-left:6px' }, 'detected') : null,
         (() => {
           const s = installStatus(t);
@@ -1651,19 +1824,83 @@ function toolsCsv() {
   return rows.map((r) => r.map(csvCell).join(',')).join('\r\n');
 }
 
+// ------------------------------------------------------------ release check
+// "Can we ship?": blocking problems first, then things worth a look. Each
+// row links to exactly the assets it counts.
+function releaseChecks() {
+  const items = buildItems();
+  const present = items.filter((i) => i.kind !== 'missing');
+  const count = (fn) => present.filter((i) => fn(itemMetaOf(i))).length;
+  const n = (x, one, many) => `${x.toLocaleString()} ${x === 1 ? one : many}`;
+  return [
+    { level: 'block', count: count((m) => THIRD_PARTY.has(m.origin) && !m.license), filters: { only: 'unlicensed' },
+      fail: (x) => `${n(x, 'third-party asset has', 'third-party assets have')} no license recorded`, pass: 'Every third-party asset has a license recorded' },
+    { level: 'block', count: count((m) => m.attribution && !m.author), filters: { only: 'noauthor' },
+      fail: (x) => `${n(x, 'asset needs', 'assets need')} attribution but ${x === 1 ? 'has' : 'have'} no author for the credits`, pass: 'Every asset that needs attribution has an author' },
+    { level: 'block', count: items.filter((i) => i.kind === 'missing').length, filters: { only: 'missing' },
+      fail: (x) => `${n(x, 'tracked file is', 'tracked files are')} missing from the project folder`, pass: 'No tracked files are missing' },
+    { level: 'block', count: count((m) => m.status === 'placeholder'), filters: { status: 'placeholder' },
+      fail: (x) => `${n(x, 'placeholder asset is', 'placeholder assets are')} still in the project`, pass: 'No placeholder assets' },
+    { level: 'block', count: state.meta.tools.filter((t) => !t.license).length, tools: true,
+      fail: (x) => `${n(x, 'tool has', 'tools have')} no license recorded`, pass: 'Every tool has a license recorded' },
+    { level: 'warn', count: count((m) => m.status === 'wip' || m.status === 'review'), filters: { only: 'unfinished' },
+      fail: (x) => `${n(x, 'asset is', 'assets are')} still in progress or waiting for review`, pass: 'No assets in progress or waiting for review' },
+    { level: 'warn', count: count((m) => m.status === 'deprecated'), filters: { status: 'deprecated' },
+      fail: (x) => `${n(x, 'deprecated asset is', 'deprecated assets are')} still in the project`, pass: 'No deprecated assets' },
+    { level: 'warn', count: count((m) => THIRD_PARTY.has(m.origin) && !m.sourceUrl), filters: { only: 'nosource' },
+      fail: (x) => `${n(x, 'third-party asset has', 'third-party assets have')} no source link, so ${x === 1 ? 'its' : 'their'} license is hard to re-check`, pass: 'Every third-party asset has a source link' },
+  ];
+}
+
+function releaseReport(checks) {
+  const blocking = checks.filter((c) => c.level === 'block' && c.count);
+  const warns = checks.filter((c) => c.level === 'warn' && c.count);
+  const lines = [`# Release check: ${state.meta.name}`, '', `Checked ${new Date().toLocaleString()}.`, ''];
+  lines.push(blocking.length ? `**Not ready: ${blocking.length} to fix before release.**` : '**Ready to release.**', '');
+  for (const c of checks) lines.push(`- ${c.count ? (c.level === 'block' ? '[ ] Fix:' : '[ ] Check:') : '[x]'} ${c.count ? c.fail(c.count) : c.pass}`);
+  if (warns.length) lines.push('', `${warns.length} item(s) are worth checking but don't block a release.`);
+  return lines.join('\n');
+}
+
+function releaseCheckPanel() {
+  const checks = releaseChecks();
+  const blocking = checks.filter((c) => c.level === 'block' && c.count).length;
+  const warns = checks.filter((c) => c.level === 'warn' && c.count).length;
+  const show = (c) => {
+    if (c.tools) {
+      state.view = 'tools';
+      state.toolSel = (state.meta.tools.find((t) => !t.license) || {}).id || null;
+    } else {
+      state.view = 'assets';
+      Object.assign(state.filters, { q: '', cat: '', status: '', origin: '', tag: '', only: '' }, c.filters);
+    }
+    render();
+  };
+  const verdict = blocking
+    ? `Not ready: ${blocking} ${blocking === 1 ? 'thing' : 'things'} to fix before release`
+    : warns ? 'Ready to release, with a few things worth checking' : 'Ready to release';
+  return h('div', { class: 'panel release-check' + (blocking ? ' blocked' : ' ready') },
+    h('div', { class: 'row', style: 'margin-bottom:10px' },
+      h('h3', { style: 'margin:0' }, verdict),
+      h('div', { style: 'flex:none' }, h('button', { class: 'btn small', onclick: () => guard(() => api.copy(releaseReport(checks))).then(() => toast('Release check copied as Markdown')) }, 'Copy report'))),
+    checks.map((c) => h('div', { class: 'check-row ' + (c.count ? c.level : 'pass') },
+      h('span', { class: 'check-mark', 'aria-hidden': 'true' }, c.count ? (c.level === 'block' ? '✕' : '!') : '✓'),
+      h('span', { class: 'check-text' }, c.count ? c.fail(c.count) : c.pass,
+        c.count && c.level === 'warn' ? h('span', { class: 'muted' }, ' (doesn\'t block a release)') : null),
+      c.count ? h('button', { class: 'linklike', onclick: () => show(c) }, 'Show') : null)));
+}
+
 function viewCredits() {
   const md = creditsMarkdown();
-  const { third } = creditsData();
-  const unlicensed = third.filter((i) => !itemMetaOf(i).license).length;
   const slug = state.meta.name.replace(/[^\w-]+/g, '_');
   const save = async (name, content) => {
     const p = await guard(() => api.saveFile(name, content));
     if (p) savedToast(p);
   };
   return [
+    releaseCheckPanel(),
     h('div', { class: 'row', style: 'margin-bottom:12px;flex-wrap:wrap' },
-      h('div', { style: 'flex:3' }, h('div', { class: 'muted' }, 'Generated from tools and from assets whose source is set to a third-party option.'),
-        unlicensed ? h('div', { class: 'pill warn', style: 'display:inline-block;margin-top:6px' }, `${unlicensed} third-party asset(s) have no license recorded`) : null),
+      h('div', { style: 'flex:3' }, h('div', { class: 'muted' }, 'Credits are generated from tools and from assets whose origin is a third-party option.')),
       h('div', { class: 'row', style: 'flex:none' },
         h('button', { class: 'btn', onclick: () => guard(() => api.copy(md)).then(() => toast('Copied')) }, 'Copy'),
         h('button', { class: 'btn', onclick: () => save(`CREDITS_${slug}.md`, md) }, 'Export .md'),
@@ -2343,6 +2580,10 @@ document.addEventListener('keydown', (e) => {
     state.selected.clear();
     state.toolSel = null;
     render();
+  } else if (e.ctrlKey && !e.shiftKey && e.key.toLowerCase() === 'z' && state.page === 'project' && state.view !== 'design' && !/INPUT|TEXTAREA/.test(document.activeElement.tagName)) {
+    // Text fields keep their own undo; elsewhere Ctrl+Z undoes the last batch edit.
+    e.preventDefault();
+    undoBatch();
   } else if (e.key === 'F5') {
     e.preventDefault();
     rescan();

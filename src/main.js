@@ -271,6 +271,7 @@ const handlers = {
   'gdd:check': (id) => store.checkGdd(id),
   'assets:update': (id, rels, patch) => store.updateAssets(id, rels, patch || {}),
   'assets:forget': (id, rels) => store.forgetAssets(id, rels),
+  'assets:restore': (id, snap, note) => store.restoreAssets(id, snap || {}, note),
   'assets:relink': (id, from, to) => store.relinkAsset(id, from, to),
   'external:upsert': (id, item) => store.upsertExternal(id, item || {}),
   'external:remove': (id, extId) => store.removeExternal(id, extId),
