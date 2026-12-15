@@ -205,10 +205,70 @@ function hasIssue(item) {
   return item.kind === 'missing' || (THIRD_PARTY.has(m.origin) && !m.license) || (m.attribution && !m.author);
 }
 
+// ---- art first
+// Art leads the asset list; code, config and docs sort last and are hidden
+// unless asked for. Choices are remembered on this PC.
+const ART_ORDER = ['texture', 'model', 'material', 'animation', 'audio', 'video', 'level', 'font', 'engine', 'other', 'code', 'doc'];
+const NON_ART = new Set(['code', 'doc']);
+const ASSET_SORTS = { art: 'Art first', folder: 'Folder', name: 'Name', recent: 'Recently changed' };
+const uiPref = (key, fallback) => {
+  try { const v = localStorage.getItem('vgb.' + key); return v == null ? fallback : JSON.parse(v); } catch { return fallback; }
+};
+const setUiPref = (key, value) => { try { localStorage.setItem('vgb.' + key, JSON.stringify(value)); } catch { /* ignore */ } };
+state.assetSort = ASSET_SORTS[uiPref('assetSort', 'art')] ? uiPref('assetSort', 'art') : 'art';
+state.showNonArt = uiPref('showNonArt', false) === true;
+
+// Code/docs are hidden only in the plain view: any search or filter shows them.
+function nonArtHidden() {
+  const f = state.filters;
+  return !state.showNonArt && !f.q.trim() && !f.cat && !f.only;
+}
+
+function sortAssets(items) {
+  const rank = (c) => { const i = ART_ORDER.indexOf(c); return i < 0 ? ART_ORDER.length : i; };
+  const by = {
+    art: (a, b) => rank(a.category) - rank(b.category) || (a.rel || a.name).localeCompare(b.rel || b.name),
+    folder: (a, b) => (a.rel || '~' + a.name).localeCompare(b.rel || '~' + b.name),
+    name: (a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }),
+    recent: (a, b) => (b.mtime || 0) - (a.mtime || 0) || a.name.localeCompare(b.name),
+  }[state.assetSort] || (() => 0);
+  return items.sort(by);
+}
+
+// Source files Chromium can't draw (.aseprite, .kra, .psd, .blend…) borrow the
+// thumbnail of the image exported from them: same name (sky_bg.kra -> sky_bg.png),
+// or a name that starts with it (hero.aseprite -> hero_idle.png).
+let exportIndex = { scan: null, byStem: new Map() };
+const stemOf = (rel) => rel.split('/').pop().replace(/\.[^.]+$/, '').toLowerCase();
+function previewSourceFor(item) {
+  if (item.kind !== 'file' || IMAGE_EXTS.has(item.ext) || !['texture', 'model', 'material', 'animation'].includes(item.category)) return null;
+  if (exportIndex.scan !== state.scan) {
+    exportIndex = { scan: state.scan, byStem: new Map() };
+    for (const f of (state.scan && state.scan.files) || []) {
+      if (!IMAGE_EXTS.has(f.ext)) continue;
+      const s = stemOf(f.rel);
+      if (!exportIndex.byStem.has(s)) exportIndex.byStem.set(s, []);
+      exportIndex.byStem.get(s).push(f.rel);
+    }
+  }
+  const stem = stemOf(item.rel);
+  if (stem.length < 2) return null;
+  let candidates = exportIndex.byStem.get(stem) || [];
+  if (!candidates.length) {
+    for (const [s, rels] of exportIndex.byStem) if (/^[-_. ]/.test(s.slice(stem.length)) && s.startsWith(stem)) candidates = candidates.concat(rels);
+  }
+  if (!candidates.length) return null;
+  // Prefer the export closest to the source in the folder tree, then the shortest name.
+  const shared = (a, b) => { const x = a.split('/'); const y = b.split('/'); let n = 0; while (n < x.length && x[n] === y[n]) n++; return n; };
+  return candidates.slice().sort((a, b) => shared(b, item.rel) - shared(a, item.rel) || a.length - b.length || a.localeCompare(b))[0];
+}
+
 function filteredItems() {
   const f = state.filters;
   const q = f.q.trim().toLowerCase();
-  return buildItems().filter((it) => {
+  const hideNonArt = nonArtHidden();
+  return sortAssets(buildItems().filter((it) => {
+    if (hideNonArt && NON_ART.has(it.category)) return false;
     const m = itemMetaOf(it);
     if (f.cat && it.category !== f.cat) return false;
     if (f.status && (m.status || '') !== (f.status === '-' ? '' : f.status)) return false;
@@ -223,7 +283,7 @@ function filteredItems() {
       if (!q.split(/\s+/).every((w) => hay.includes(w))) return false;
     }
     return true;
-  });
+  }));
 }
 
 function allTags() {
@@ -1011,6 +1071,12 @@ function assetToolbar() {
     select({ '': 'Any tag', ...Object.fromEntries(allTags().map((t) => [t, '#' + t])) }, f.tag, { onchange: set('tag') }),
     select({ '': 'All items', tracked: 'With metadata', external: 'External only', missing: 'Missing files', issues: 'Has issues' }, f.only, { onchange: set('only') }),
     h('div', { class: 'spacer' }),
+    h('label', { class: 'row', style: 'flex:none;gap:6px' }, h('span', { class: 'muted' }, 'Sort'),
+      select(ASSET_SORTS, state.assetSort, { 'aria-label': 'Sort assets', onchange: (e) => {
+        state.assetSort = e.target.value;
+        setUiPref('assetSort', state.assetSort);
+        renderMain();
+      } })),
     h('button', { class: 'btn', title: 'Toggle grid / list', onclick: () => { state.layout = state.layout === 'grid' ? 'list' : 'grid'; renderMain(); } }, state.layout === 'grid' ? 'List view' : 'Grid view'),
     h('button', { class: 'btn primary', onclick: () => externalDialog() }, '+ External asset'));
 }
@@ -1022,6 +1088,14 @@ function thumbFor(item, big) {
   }
   if (big && item.kind === 'file' && AUDIO_EXTS.has(item.ext)) return h('audio', { controls: true, preload: 'none', src: assetUrl(item.rel) });
   if (big && item.kind === 'file' && VIDEO_EXTS.has(item.ext)) return h('video', { controls: true, preload: 'metadata', src: assetUrl(item.rel) });
+  const exported = previewSourceFor(item);
+  if (exported) {
+    const name = exported.split('/').pop();
+    // The type label stays visible, so it's clear this tile is the source file.
+    return h('div', { class: 'thumb-from', title: `Preview from ${exported}` },
+      h('img', { src: assetUrl(exported), loading: 'lazy', alt: '', draggable: 'false', onerror: (e) => e.target.closest('.thumb-from').replaceWith(badge(cat, item)) }),
+      h('div', { class: 'thumb-via' }, badge(cat, item), h('span', { class: 'ellipsis' }, `from ${name}`)));
+  }
   return badge(cat, item);
 }
 // Short names for extensions longer than six letters, as people say them.
@@ -1066,8 +1140,17 @@ function select1(key) {
 
 function viewAssets() {
   const items = filteredItems();
+  const hiddenNonArt = nonArtHidden() ? buildItems().filter((it) => NON_ART.has(it.category)).length : 0;
+  const toggleNonArt = (show) => h('button', { class: 'linklike', onclick: () => {
+    state.showNonArt = show;
+    setUiPref('showNonArt', show);
+    state.limit = PAGE;
+    renderMain();
+  } }, show ? `Show ${hiddenNonArt} code & doc file${hiddenNonArt === 1 ? '' : 's'}` : 'Hide code & docs');
   if (!items.length) {
-    return h('div', { class: 'empty' }, state.scanning ? 'Scanning project…' : buildItems().length ? 'No assets match the filters.' : 'No files found in this project folder yet.');
+    return h('div', { class: 'empty' }, state.scanning ? 'Scanning project…'
+      : hiddenNonArt ? ['Only code and doc files here. ', toggleNonArt(true)]
+        : buildItems().length ? 'No assets match the filters.' : 'No files found in this project folder yet.');
   }
   const shown = items.slice(0, state.limit);
   const flags = (it) => {
@@ -1107,7 +1190,10 @@ function viewAssets() {
       })));
   }
   return [
-    h('div', { class: 'muted', style: 'margin-bottom:10px' }, `${items.length.toLocaleString()} item(s)` + (state.selected.size ? ` · ${state.selected.size} selected (Ctrl/Shift-click to multi-select)` : '')),
+    h('div', { class: 'muted row', style: 'margin-bottom:10px;gap:12px;flex-wrap:wrap' },
+      h('span', { style: 'flex:none' }, `${items.length.toLocaleString()} item(s)` + (state.selected.size ? `, ${state.selected.size} selected (Ctrl/Shift-click to multi-select)` : '')),
+      hiddenNonArt ? h('span', { style: 'flex:none' }, toggleNonArt(true))
+        : state.showNonArt && !NON_ART.has(state.filters.cat) ? h('span', { style: 'flex:none' }, toggleNonArt(false)) : null),
     body,
     items.length > state.limit ? h('div', { style: 'text-align:center;margin:16px' }, h('button', { class: 'btn', onclick: () => { state.limit += PAGE * 2; renderMain(); } }, `Show more (${items.length - state.limit} remaining)`)) : null,
   ];

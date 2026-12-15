@@ -181,6 +181,13 @@ input[type=checkbox] { accent-color: var(--signal); }
 .tile .flags { position: absolute; top: 6px; right: 6px; display: flex; gap: 4px; }
 .tile .flags .pill { background: var(--flag-bg); }
 .type-badge { font: 700 14px/1 var(--display-cond); padding: 6px 9px; border-radius: var(--r-s); letter-spacing: .04em; }
+/* A source file (.aseprite, .kra…) shown with the image exported from it. */
+.thumb-from { position: relative; width: 100%; height: 100%; display: grid; place-items: center; }
+.tile .thumb .thumb-from img { width: 100%; height: 100%; object-fit: contain; }
+.detail-preview .thumb-from { min-height: 170px; }
+.thumb-via { position: absolute; left: 6px; bottom: 6px; right: 6px; display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--text); pointer-events: none; }
+.thumb-via .type-badge { font-size: 11px; padding: 4px 6px; flex: none; }
+.thumb-via span { background: var(--flag-bg); padding: 2px 6px; border-radius: var(--r-s); max-width: 100%; }
 .status-dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; flex: none; }
 
 table.list { width: 100%; border-collapse: collapse; }
