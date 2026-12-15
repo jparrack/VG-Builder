@@ -1,0 +1,101 @@
+# VG Builder roadmap
+
+Open work from the UX review (December 2026) and from building v0.3.x.
+Already done and released in 0.3.0 / 0.3.1: theme and interface size,
+shared-folder storage, backups, the visual redesign, and the review's quick
+wins (dialogs keep input, detected tools reviewed on add, issue count matches,
+Ctrl+A selects all matches, inline form errors).
+
+## 1. Check for updates (auto-update)
+
+Tell users when a newer version is on GitHub, and make updating one click.
+
+- On startup (and at most once a day), compare `app.getVersion()` with the
+  latest GitHub release. Show a quiet notice in the sidebar footer: "Version
+  X is available", with "Update" and "What's new" (opens the release page).
+- Add "Check for updates" and an on/off setting for automatic checks to
+  App settings.
+- "Update" downloads `VG-Builder-<version>-win-<arch>.zip` from the release,
+  extracts it to a temp folder, runs `"VG Builder.exe" --install --silent`
+  from there, then quits so the installed copy relaunches.
+- Keep the Smart App Control approach: never modify or re-sign the exe, and
+  don't use electron-updater (it relies on NSIS and a signed installer).
+- Verify the download, for example against a SHA-256 published in the
+  release notes or a `.sha256` asset.
+- **Decision needed:** the repo is private, so an installed app can't read
+  its releases without a login. Options:
+  - Make the repo public.
+  - Publish releases to a separate public repo.
+  - Host a small `latest.json` (version, zip URL, sha256) somewhere public.
+
+  Don't embed a GitHub token in the app.
+- Match the asset to the PC's architecture (x64 or arm64).
+
+## 2. High priority (from the UX review)
+
+- **Undo:** batch edits apply at once to every selected asset, with no undo
+  (`batchDetail` in `src/renderer/app.js`). Add undo for at least the last
+  action. The Activity log already records changes and could drive it. At
+  minimum, confirm what changed: "Set status on 412 assets. Undo".
+- **Keyboard navigation:** asset tiles, list rows and tool rows are
+  click-only `div`/`tr` elements. Make them focusable, add arrow keys,
+  Enter to open, Space to select, and Shift/Ctrl+arrows to extend the
+  selection.
+- **Media preview restarts on edit:** any edit in the detail pane rebuilds it
+  (`renderDetail` replaces its children), so a playing audio or video preview
+  stops. Update the fields in place, or keep the preview element when the
+  same item is re-rendered.
+
+## 3. Medium priority
+
+- **Filters:** add a "Clear filters" button and show which filters are
+  active, for example by highlighting changed dropdowns and showing a count.
+  Arriving from an Overview link with a filter set currently looks like
+  assets have vanished.
+- **Batch "Set author" / "Set license":** these apply only on Enter, and
+  typing then clicking away silently drops the value. Apply on change, or add
+  an Apply button.
+- **Discoverability:**
+  - Show the multi-select hint before anything is selected.
+  - Tell users that double-click opens the file.
+  - Add a keyboard shortcut list (Ctrl+F, F5, Ctrl+A, Esc), for example a
+    "?" button or a section in App settings.
+- **Design doc editor:**
+  - Tab inserts spaces, which traps keyboard focus. Let Esc then Tab leave
+    the box, or use Ctrl+] / Ctrl+[ for indenting.
+  - Switching sections rebuilds the textarea and loses its undo history.
+  - The preview shows the document title twice (the title field plus the
+    preview's own heading).
+- **Notices:**
+  - "Saved C:\…\file.md" disappears after 2.5 s with no way to open it. Add
+    "Show in folder" to save notices and keep them longer.
+  - Notices could also carry an Undo action (see Undo above).
+
+## 4. Polish
+
+- Grid/List button is labelled with the other view. Make it a two-option
+  switch like Write/Preview.
+- Status in the grid is a coloured dot only, with the name on hover. Add a
+  shape or text so it doesn't rely on colour alone.
+- "Source" means three things: an asset's origin, a tool's
+  "Auto-detected/Added manually", and "Source URL". Rename one or two, for
+  example "Origin" for assets.
+- Make the detail pane (348 px) resizable.
+- Visually review the screens not yet checked since the redesign: Tools,
+  Credits & Licenses, Activity, Project settings, Installed engines & tools,
+  the welcome screen, and the manual-tool and external-asset dialogs. Check
+  both themes.
+
+## 5. Shared storage and backups: follow-ups
+
+- Test against a real Samba/network share and a real Dropbox folder. Tests
+  so far simulate "offline" by renaming the folder.
+- Dropbox sync takes a few seconds. Two PCs editing the same project within
+  that window can leave Dropbox "conflicted copy" files. Detect and surface
+  them, or document that a network share is better for working at the same
+  time.
+- Conflict copies (`*.conflict-<PC>-<time>.json`) are only announced in a
+  notice. Add a way to list them and compare or restore one.
+- The design doc doesn't refresh when another PC saves it. The clash is only
+  caught when you save. Poll and offer "Reload the newer version".
+- An unreachable network share can take up to 5 s to time out per check.
