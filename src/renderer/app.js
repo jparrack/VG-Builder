@@ -1024,9 +1024,20 @@ function thumbFor(item, big) {
   if (big && item.kind === 'file' && VIDEO_EXTS.has(item.ext)) return h('video', { controls: true, preload: 'metadata', src: assetUrl(item.rel) });
   return badge(cat, item);
 }
+// Short names for extensions longer than six letters, as people say them.
+const EXT_LABELS = {
+  aseprite: 'ASE', afphoto: 'APHOTO', afdesign: 'ADSGN', 'tiled-project': 'TILED', 'code-workspace': 'VSCODE',
+  shadergraph: 'SHADER', gdshader: 'SHADER', controller: 'ANIMCTL', uproject: 'UPROJ', vcxproj: 'VCXPROJ', material: 'MAT',
+};
+function extLabel(ext) {
+  const e = ext.replace(/^\./, '');
+  if (EXT_LABELS[e.toLowerCase()]) return EXT_LABELS[e.toLowerCase()];
+  return e.length <= 6 ? e.toUpperCase() : `${e.slice(0, 5).toUpperCase()}…`; // the ellipsis shows it's shortened
+}
+
 function badge(cat, item) {
   // Mixed toward the theme's own colours so the label reads in light and dark.
-  return h('div', { class: 'type-badge', style: `background:color-mix(in srgb, ${cat.color} 20%, var(--panel));color:color-mix(in srgb, ${cat.color} 72%, var(--text))` }, item.ext ? item.ext.slice(1).toUpperCase().slice(0, 6) : cat.badge);
+  return h('div', { class: 'type-badge', title: item.ext ? `${item.ext} file` : cat.label, style: `background:color-mix(in srgb, ${cat.color} 20%, var(--panel));color:color-mix(in srgb, ${cat.color} 72%, var(--text))` }, item.ext ? extLabel(item.ext) : cat.badge);
 }
 
 function onItemClick(e, items, item) {
