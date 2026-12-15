@@ -71,6 +71,18 @@ const { scanProject, detectTools } = require('../src/scanner');
   const id2 = await store2.addProject({ root: proj });
   assert.equal((await store2.getProject(id2)).name, 'My Game');
 
+  // App preferences: defaults, validation, persistence.
+  assert.deepEqual(store2.config.prefs, { theme: 'dark', zoom: 1 });
+  await store2.setPrefs({ theme: 'light', zoom: 1.25 });
+  await store2.setPrefs({ theme: 'neon', zoom: 7 }); // invalid values are ignored
+  assert.deepEqual(store2.config.prefs, { theme: 'light', zoom: 1.25 });
+  await store2.setPrefs({ zoom: 0.9 }); // a partial patch keeps the other setting
+  assert.deepEqual(store2.config.prefs, { theme: 'light', zoom: 0.9 });
+  await store2.setPrefs({ theme: 'system', zoom: 1.1 });
+  const store3 = new Store(path.join(tmp, 'userdata2'));
+  await store3.init();
+  assert.deepEqual(store3.config.prefs, { theme: 'system', zoom: 1.1 });
+
   fs.rmSync(tmp, { recursive: true, force: true });
   console.log('smoke test passed');
 })().catch((e) => {

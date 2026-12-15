@@ -91,6 +91,17 @@ function normalizeProject(m) {
   };
 }
 
+const THEMES = ['system', 'dark', 'light'];
+const ZOOMS = [0.9, 1, 1.1, 1.25];
+// Invalid values fall back to `base` (the current prefs, or the defaults).
+function normalizePrefs(p, base = { theme: 'dark', zoom: 1 }) { // the app was dark-only before themes existed
+  const o = p && typeof p === 'object' ? p : {};
+  return {
+    theme: THEMES.includes(o.theme) ? o.theme : base.theme,
+    zoom: ZOOMS.includes(o.zoom) ? o.zoom : base.zoom,
+  };
+}
+
 class Store {
   constructor(userDir) {
     this.configFile = path.join(userDir, 'config.json');
@@ -107,7 +118,16 @@ class Store {
       installed: c.installed && Array.isArray(c.installed.items) ? c.installed : null,
       installedManual: Array.isArray(c.installedManual) ? c.installedManual : [],
       installedSearchDirs: Array.isArray(c.installedSearchDirs) ? c.installedSearchDirs : [],
+      prefs: normalizePrefs(c.prefs),
     };
+  }
+
+  // App-wide preferences (theme, interface size). Invalid values in the patch
+  // are ignored, keeping the current setting.
+  async setPrefs(patch) {
+    this.config.prefs = normalizePrefs(patch, this.config.prefs);
+    await this.saveConfig();
+    return this.config.prefs;
   }
 
   // Serialize writes per key so concurrent edits never interleave.
@@ -332,4 +352,4 @@ class Store {
   }
 }
 
-module.exports = { Store, META_DIR, samePath };
+module.exports = { Store, META_DIR, samePath, THEMES, ZOOMS };

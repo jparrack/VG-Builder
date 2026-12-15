@@ -52,6 +52,10 @@ contextBridge.exposeInMainWorld('vg', {
     addSearchDir: (dir) => call('installed:addSearchDir', dir),
     removeSearchDir: (dir) => call('installed:removeSearchDir', dir),
   },
+  prefs: {
+    get: () => call('prefs:get'),
+    set: (patch) => call('prefs:set', patch),
+  },
   appInfo: () => call('app:info'),
   pickFolder: () => call('dialog:folder'),
   saveFile: (name, content) => call('export:save', name, content),

@@ -34,6 +34,7 @@ A Windows desktop app that tracks the **assets** and the **tools** used in your 
 
   Each tool in a project's Tools tab shows whether that exact version is installed on this PC, and the Overview flags a project engine version the PC doesn't have.
 - **Live updates**: the project folder is watched and rescanned when files change.
+- **App settings** (cog at the bottom of the sidebar): theme (System, Dark or Light) and interface size (90–125%). They apply immediately and are saved in `config.json`.
 
 ## Where data lives
 

@@ -1,5 +1,5 @@
 'use strict';
-const { app, BrowserWindow, ipcMain, dialog, shell, protocol, net, Menu, clipboard } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, protocol, net, Menu, clipboard, nativeTheme } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs');
 const fsp = fs.promises;
@@ -207,6 +207,12 @@ const handlers = {
     await store.saveConfig();
     return installedView();
   },
+  'prefs:get': () => store.config.prefs,
+  'prefs:set': async (patch) => {
+    const prefs = await store.setPrefs(patch);
+    applyPrefs();
+    return prefs;
+  },
   'app:info': () => ({ version: app.getVersion(), portable: installer.isPortableBuild(), installed: installer.isInstalledCopy(), installDir: installer.installDir() }),
 };
 
@@ -220,13 +226,25 @@ for (const [channel, fn] of Object.entries(handlers)) {
   });
 }
 
+// Theme goes through nativeTheme so the title bar, native menus and the
+// page's prefers-color-scheme all follow it. Zoom scales the whole interface.
+const windowBg = () => (nativeTheme.shouldUseDarkColors ? '#14161a' : '#f6f7f9');
+function applyPrefs() {
+  const { theme, zoom } = store.config.prefs;
+  nativeTheme.themeSource = theme;
+  if (win && !win.isDestroyed()) {
+    win.setBackgroundColor(windowBg());
+    win.webContents.setZoomFactor(zoom);
+  }
+}
+
 function createWindow() {
   win = new BrowserWindow({
     width: 1440,
     height: 900,
     minWidth: 1000,
     minHeight: 640,
-    backgroundColor: '#14161a',
+    backgroundColor: windowBg(),
     title: 'VG Builder',
     show: false,
     webPreferences: {
@@ -237,6 +255,7 @@ function createWindow() {
     },
   });
   win.once('ready-to-show', () => win.show());
+  win.webContents.on('did-finish-load', applyPrefs);
   // Dev self-check: VGB_SNAPSHOT=out.png captures the window and quits;
   // renderer errors are echoed to stdout.
   win.webContents.on('console-message', (e) => {
@@ -282,5 +301,7 @@ app.whenReady().then(async () => {
   await store.init();
   registerAssetProtocol();
   if (!process.argv.includes('--devtools')) Menu.setApplicationMenu(null);
+  applyPrefs(); // before the window exists, so it opens in the right theme
+  nativeTheme.on('updated', () => win && !win.isDestroyed() && win.setBackgroundColor(windowBg()));
   createWindow();
 });

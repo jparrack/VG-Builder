@@ -64,6 +64,7 @@ const state = {
   installedScanning: false,
   installedQ: '',
   appInfo: null,
+  prefs: null, // { theme: 'system'|'dark'|'light', zoom }
 };
 
 // -------------------------------------------------------------------- helpers
@@ -295,9 +296,63 @@ function renderSidebar() {
       h('button', { class: 'nav-item' + (state.page === 'installed' ? ' active' : ''), onclick: () => { state.page = 'installed'; render(); } },
         'Installed engines & tools',
         h('span', { class: 'sub' }, state.installedScanning ? '…' : state.installed ? state.installed.items.length : ''))),
-    state.appInfo ? h('div', { class: 'muted', style: 'padding:8px 16px 12px;font-size:11px' },
-      `v${state.appInfo.version}` + (state.appInfo.installed ? ' · installed' : state.appInfo.portable ? ' · portable' : ' · dev')) : null,
+    h('div', { class: 'side-foot' },
+      h('span', { class: 'muted', style: 'flex:1' }, state.appInfo
+        ? `v${state.appInfo.version}` + (state.appInfo.installed ? ' · installed' : state.appInfo.portable ? ' · portable' : ' · dev')
+        : ''),
+      h('button', { class: 'cog', title: 'App settings', 'aria-label': 'App settings', onclick: appSettingsDialog }, cogIcon())),
   );
+}
+
+function cogIcon() {
+  const NS = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(NS, 'svg');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('fill', 'none');
+  svg.setAttribute('stroke', 'currentColor');
+  svg.setAttribute('stroke-width', '1.8');
+  svg.setAttribute('stroke-linecap', 'round');
+  svg.setAttribute('stroke-linejoin', 'round');
+  svg.setAttribute('aria-hidden', 'true');
+  for (const [tag, attrs] of [
+    ['circle', { cx: 12, cy: 12, r: 3 }],
+    ['path', { d: 'M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z' }],
+  ]) {
+    const el = document.createElementNS(NS, tag);
+    for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
+    svg.append(el);
+  }
+  return svg;
+}
+
+// ---------------------------------------------------------------- app settings
+// App-wide preferences, saved in %APPDATA%. Changes apply immediately.
+function appSettingsDialog() {
+  const prefs = { theme: 'dark', zoom: 1, ...(state.prefs || {}) };
+  const segmented = (key, options) => {
+    const group = h('div', { class: 'segmented', role: 'group' });
+    for (const [value, label] of options) {
+      group.append(h('button', { type: 'button', 'aria-pressed': String(prefs[key] === value), onclick: async (e) => {
+        if (prefs[key] === value) return;
+        const saved = await guard(() => api.prefs.set({ [key]: value }));
+        if (!saved) return;
+        state.prefs = saved;
+        prefs[key] = saved[key];
+        for (const b of group.children) b.setAttribute('aria-pressed', String(b === e.currentTarget));
+      } }, label));
+    }
+    return group;
+  };
+  const pref = (label, hint, control) => h('div', { class: 'pref' }, h('div', { class: 'pref-label' }, label), h('div', { class: 'pref-hint' }, hint), control);
+  modal({
+    title: 'App settings',
+    body: h('div', null,
+      pref('Theme', 'System follows the light or dark mode set in Windows.',
+        segmented('theme', [['system', 'System'], ['dark', 'Dark'], ['light', 'Light']])),
+      pref('Interface size', 'Scales text and controls across the whole app.',
+        segmented('zoom', [[0.9, '90%'], [1, '100%'], [1.1, '110%'], [1.25, '125%']]))),
+    actions: [{ label: 'Done', value: null, primary: true }],
+  });
 }
 
 // ------------------------------------------------------------ installed on PC
@@ -509,7 +564,7 @@ async function manualToolDialog(existing) {
   }
 }
 
-const VIEWS = [['overview', 'Overview'], ['design', 'Design Doc'], ['assets', 'Assets'], ['tools', 'Tools'], ['credits', 'Credits & Licenses'], ['activity', 'Activity'], ['settings', 'Settings']];
+const VIEWS = [['overview', 'Overview'], ['design', 'Design Doc'], ['assets', 'Assets'], ['tools', 'Tools'], ['credits', 'Credits & Licenses'], ['activity', 'Activity'], ['settings', 'Project settings']];
 
 function renderMain() {
   const main = $('#main');
@@ -539,7 +594,7 @@ function renderMain() {
     h('button', { class: 'tab' + (state.view === k ? ' active' : ''), onclick: () => { flushGdd(); state.view = k; render(); } }, label)));
   const content = h('div', { class: 'content' + (state.view === 'design' ? ' content-gdd' : '') });
   const view = { overview: viewOverview, design: viewDesign, assets: viewAssets, tools: viewTools, credits: viewCredits, activity: viewActivity, settings: viewSettings }[state.view];
-  content.append(...[].concat(view()));
+  content.append(...[].concat(view()).filter((n) => n != null && n !== false)); // append(null) would print "null"
   const prevScroll = main.querySelector('.content') && state.view === main.dataset.view ? main.querySelector('.content').scrollTop : 0;
   main.dataset.view = state.view;
   main.replaceChildren(topbar, tabs, state.view === 'assets' ? assetToolbar() : '', content);
@@ -1603,6 +1658,7 @@ api.onProjectChanged(onDiskChange);
     state.library = await api.tools.library();
     state.installed = await api.installed.get();
     state.appInfo = await api.appInfo();
+    state.prefs = await api.prefs.get();
   });
   // First run (or a new PC): find installed engines in the background.
   if (!state.installed || !state.installed.at) scanInstalled();
