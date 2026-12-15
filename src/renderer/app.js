@@ -293,7 +293,7 @@ function filteredItems() {
     if (f.only === 'unfinished' && !(it.kind !== 'missing' && (m.status === 'wip' || m.status === 'review'))) return false;
     if (f.only === 'nosource' && !(it.kind !== 'missing' && THIRD_PARTY.has(m.origin) && !m.sourceUrl)) return false;
     if (q) {
-      const hay = [it.name, it.rel, m.author, m.notes, m.license, ...(m.tags || [])].join(' ').toLowerCase();
+      const hay = [it.name, it.rel, m.author, m.notes, m.license, ...(m.tags || []), ...fieldDefs().map((f) => fmtCustom(f, (m.custom || {})[f.id]))].join(' ').toLowerCase();
       if (!q.split(/\s+/).every((w) => hay.includes(w))) return false;
     }
     return true;
@@ -368,23 +368,198 @@ async function applyMeta(promise) {
   return meta;
 }
 
-function updateItems(items, patch) {
+// note: how a batch edit is described in Activity ("Set status to … on 12
+// assets"). A batch logs one entry covering every item, files and external.
+function updateItems(items, patch, note) {
   const files = items.filter((i) => i.kind !== 'external').map((i) => i.rel);
   const ext = items.filter((i) => i.kind === 'external');
+  const batch = items.length > 1;
   return applyMeta((async () => {
     let meta;
-    if (files.length) meta = await api.assets.update(state.pid, files, patch);
     for (const it of ext) {
       const cur = it.ext_;
       const next = { ...cur, ...patch };
       if (patch.addTags) next.tags = [...new Set([...(cur.tags || []), ...patch.addTags])];
       if (patch.removeTags) next.tags = (cur.tags || []).filter((t) => !patch.removeTags.includes(t));
       if (patch.addToolIds) next.toolIds = [...new Set([...(cur.toolIds || []), ...patch.addToolIds])];
+      if (patch.custom) next.custom = mergeCustomClient(cur.custom, patch.custom);
       delete next.addTags; delete next.removeTags; delete next.addToolIds;
-      meta = await api.external.upsert(state.pid, next);
+      meta = await api.external.upsert(state.pid, next, { quiet: batch });
     }
+    if (files.length || batch) meta = await api.assets.update(state.pid, files, patch, batch ? { note, extraRefs: ext.map((it) => `x:${it.ext_.id}`) } : {});
     return meta;
   })());
+}
+
+// ---------------------------------------------------------- custom fields
+// Project-defined asset fields (Project settings > Custom fields). Values
+// live in each asset's `custom`, keyed by field id; '' clears a value.
+const FIELD_TYPE_LABELS = { text: 'Text', choice: 'Choice', date: 'Date', number: 'Number', yesno: 'Yes / No' };
+const fieldDefs = () => (state.meta && state.meta.fields) || [];
+
+function fmtCustom(def, v) {
+  if (v == null || v === '') return '';
+  if (def.type === 'yesno') return v ? 'Yes' : '';
+  if (def.type === 'date') {
+    const d = new Date(`${v}T00:00`);
+    return Number.isNaN(d.getTime()) ? String(v) : d.toLocaleDateString();
+  }
+  return String(v);
+}
+
+function mergeCustomClient(cur, patch) {
+  const out = { ...(cur || {}) };
+  for (const [k, v] of Object.entries(patch || {})) {
+    if (v == null || v === '' || v === false) delete out[k];
+    else out[k] = v;
+  }
+  return out;
+}
+
+// Values already used for a text field, offered as suggestions.
+function usedValues(fid) {
+  const set = new Set();
+  for (const a of Object.values(state.meta.assets)) if (a.custom && typeof a.custom[fid] === 'string') set.add(a.custom[fid]);
+  for (const x of state.meta.external) if (x.custom && typeof x.custom[fid] === 'string') set.add(x.custom[fid]);
+  return [...set].sort((a, b) => a.localeCompare(b)).slice(0, 200);
+}
+
+// One asset's control for a field. onSet('') clears the value.
+function customControl(def, value, onSet) {
+  const fk = `cf-${def.id}`;
+  if (def.type === 'choice') {
+    const opts = [...def.options];
+    if (value && !opts.includes(value)) opts.push(value); // keep a value whose option was renamed
+    return select({ '': '—', ...Object.fromEntries(opts.map((o) => [o, o])) }, value || '', { 'data-fk': fk, onchange: (e) => onSet(e.target.value) });
+  }
+  if (def.type === 'yesno') return h('label', { class: 'check', style: 'margin:0' }, h('input', { type: 'checkbox', 'data-fk': fk, checked: !!value, onchange: (e) => onSet(e.target.checked ? true : '') }), 'Yes');
+  if (def.type === 'date') return h('input', { type: 'date', 'data-fk': fk, value: value || '', onchange: (e) => onSet(e.target.value) });
+  if (def.type === 'number') return h('input', { type: 'number', 'data-fk': fk, value: value ?? '', onchange: (e) => onSet(e.target.value === '' ? '' : Number(e.target.value)) });
+  const list = `dl-cf-${def.id}`;
+  return h('div', null, h('input', { type: 'text', 'data-fk': fk, list, value: value || '', onchange: (e) => onSet(e.target.value.trim()) }), datalist(list, usedValues(def.id)));
+}
+
+// The batch panel's control: choices offer "leave unchanged" and "clear";
+// typed values apply on Enter or when leaving the field.
+function customBatchControl(def, onSet) {
+  const LEAVE = '__leave';
+  if (def.type === 'choice' || def.type === 'yesno') {
+    const opts = def.type === 'yesno' ? { yes: 'Yes', '': 'No (clear)' } : { ...Object.fromEntries(def.options.map((o) => [o, o])), '': '— clear —' };
+    return select({ [LEAVE]: '— leave unchanged —', ...opts }, LEAVE, { onchange: (e) => e.target.value !== LEAVE && onSet(e.target.value === 'yes' ? true : e.target.value) });
+  }
+  const type = def.type === 'date' ? 'date' : def.type === 'number' ? 'number' : 'text';
+  const list = type === 'text' ? `dl-cfb-${def.id}` : null;
+  return h('div', null,
+    h('input', { type, list, placeholder: type === 'text' ? 'Type a value, then press Enter or Tab' : '', onchange: (e) => {
+      const v = e.target.value.trim();
+      if (v) onSet(type === 'number' ? Number(v) : v);
+    } }),
+    list ? datalist(list, usedValues(def.id)) : null);
+}
+
+function fieldsPanel() {
+  const defs = fieldDefs();
+  const saveDefs = (next) => applyMeta(api.fields.set(state.pid, next));
+  const countUsing = (fid) => [...Object.values(state.meta.assets), ...state.meta.external].filter((a) => a.custom && a.custom[fid] !== undefined).length;
+  const move = (i, d) => {
+    const next = defs.slice();
+    [next[i], next[i + d]] = [next[i + d], next[i]];
+    saveDefs(next);
+  };
+  return h('div', { class: 'panel' },
+    h('div', { class: 'row', style: 'margin-bottom:6px' },
+      h('h3', { style: 'margin:0' }, 'Custom fields'),
+      h('div', { style: 'flex:none' }, h('button', { class: 'btn small', onclick: () => fieldDialog() }, '+ Add field'))),
+    h('p', { class: 'muted', style: 'margin-top:0' }, 'Your own fields on every asset, such as "Assigned to", "Due date" or "Platform". They appear in the asset details, batch edits, list view, search and the assets CSV.'),
+    defs.length ? defs.map((f, i) => h('div', { class: 'field-def' },
+      h('span', { class: 'field-def-name' }, f.name),
+      h('span', { class: 'muted' }, FIELD_TYPE_LABELS[f.type] + (f.type === 'choice' && f.options.length ? `: ${f.options.join(', ')}` : '')),
+      h('span', { class: 'muted nowrap' }, `${countUsing(f.id)} set`),
+      h('span', { class: 'field-def-tools' },
+        h('button', { class: 'btn small icon', title: 'Move up', disabled: i === 0, onclick: () => move(i, -1) }, '↑'),
+        h('button', { class: 'btn small icon', title: 'Move down', disabled: i === defs.length - 1, onclick: () => move(i, 1) }, '↓'),
+        h('button', { class: 'btn small', onclick: () => fieldDialog(f) }, 'Edit'),
+        h('button', { class: 'btn small danger', onclick: async () => {
+          const n = countUsing(f.id);
+          if (!(await confirmBox('Remove field', `Remove the field "${f.name}"${n ? ` and its values on ${n} asset${n === 1 ? '' : 's'}` : ''}? This can't be undone.`, 'Remove'))) return;
+          if (await saveDefs(defs.filter((x) => x.id !== f.id))) toast(`Removed "${f.name}"`);
+        } }, 'Remove'))))
+      : h('div', { class: 'muted' }, 'No custom fields yet.'));
+}
+
+async function fieldDialog(existing) {
+  const e = existing || {};
+  const inUse = existing ? [...Object.values(state.meta.assets), ...state.meta.external].some((a) => a.custom && a.custom[e.id] !== undefined) : false;
+  const name = h('input', { type: 'text', value: e.name || '', placeholder: 'e.g. Assigned to, Due date, Platform' });
+  const type = select(FIELD_TYPE_LABELS, e.type || 'text', { disabled: inUse, onchange: () => { optsRow.style.display = type.value === 'choice' ? '' : 'none'; } });
+  const opts = h('textarea', { placeholder: 'One option per line, e.g.\nPC\nSwitch\nMobile', value: (e.options || []).join('\n') });
+  const optsRow = field('Options', opts);
+  optsRow.style.display = (e.type || 'text') === 'choice' ? '' : 'none';
+  const body = h('div', null,
+    field('Name', name),
+    field('Type', type),
+    inUse ? h('p', { class: 'muted', style: 'margin:-6px 0 10px;font-size:12px' }, 'The type can\'t change once assets have values for this field.') : null,
+    optsRow);
+  const r = await modal({ title: existing ? `Edit "${e.name}"` : 'Add a custom field', body, actions: [
+    { label: 'Cancel', value: null },
+    { label: existing ? 'Save' : 'Add field', primary: true, onClick: () => {
+      const n = name.value.trim();
+      if (!n) return fieldError(name, 'Enter a name for the field.');
+      if (fieldDefs().some((f) => f.id !== e.id && f.name.toLowerCase() === n.toLowerCase())) return fieldError(name, 'There is already a field with this name.');
+      const options = opts.value.split('\n').map((o) => o.trim()).filter(Boolean);
+      if (type.value === 'choice' && !options.length) return fieldError(opts, 'Enter at least one option.');
+      return { id: e.id, name: n, type: type.value, options };
+    } }] });
+  if (!r) return;
+  const next = existing ? fieldDefs().map((f) => (f.id === e.id ? r : f)) : [...fieldDefs(), r];
+  if (await applyMeta(api.fields.set(state.pid, next))) toast(existing ? `Saved "${r.name}"` : `Added "${r.name}". Set it in an asset's details or for several at once.`);
+}
+
+// ------------------------------------------------------------- activity
+// Activity entries: { at, by?, text, assets?: refs, changes?: [{ f, from, to }] }.
+const CHANGE_NAMES = { status: 'Status', origin: 'Origin', author: 'Author', license: 'License', sourceUrl: 'Source URL', attribution: 'Attribution', notes: 'Notes', tags: 'Tags', toolIds: 'Made with', name: 'Name', category: 'Type' };
+
+function fmtChange(c) {
+  if (c.f === 'notes') return 'edited the notes';
+  const toolName = (tid) => (state.meta.tools.find((t) => t.id === tid) || { name: 'a removed tool' }).name;
+  if (c.f === 'tags' || c.f === 'toolIds') {
+    const a = c.from || [];
+    const b = c.to || [];
+    const name = c.f === 'tags' ? (t) => `#${t}` : toolName;
+    const parts = [...b.filter((x) => !a.includes(x)).map((x) => `+${name(x)}`), ...a.filter((x) => !b.includes(x)).map((x) => `−${name(x)}`)];
+    return `${CHANGE_NAMES[c.f]}: ${parts.join(', ')}`;
+  }
+  let label = CHANGE_NAMES[c.f];
+  let fmt = (v) => `"${v}"`;
+  if (c.f === 'status') fmt = (v) => (STATUSES[v] || { label: v }).label;
+  else if (c.f === 'origin') fmt = (v) => ORIGINS[v] || v;
+  else if (c.f === 'category') fmt = (v) => (CATEGORIES[v] || { label: v }).label;
+  else if (c.f === 'attribution') fmt = (v) => (v ? 'required' : 'not required');
+  else if (c.f.startsWith('custom.')) {
+    const def = fieldDefs().find((f) => f.id === c.f.slice(7));
+    label = def ? def.name : 'A removed field';
+    fmt = (v) => (def ? (def.type === 'text' ? `"${fmtCustom(def, v)}"` : fmtCustom(def, v)) : String(v));
+  }
+  if (c.f === 'attribution') return `Attribution ${fmt(c.to)}`;
+  if (c.from == null) return `${label} set to ${fmt(c.to)}`;
+  if (c.to == null) return `${label} cleared`;
+  return `${label}: ${fmt(c.from)} → ${fmt(c.to)}`;
+}
+
+function activityRow(a, opts = {}) {
+  return h('div', { class: 'activity-item' },
+    h('time', null, fmtDate(a.at)),
+    a.by ? h('span', { class: 'activity-who' }, a.by)
+      : a.sys ? h('span', { class: 'activity-who muted' }, 'VG Builder')
+        : h('span', { class: 'activity-who muted', title: 'Who made this change wasn\'t recorded: it happened before VG Builder kept names.' }, '—'),
+    h('span', { class: 'activity-what' }, opts.short && a.changes ? '' : a.text,
+      a.changes ? h('span', { class: opts.short ? '' : 'muted' }, `${opts.short ? '' : ': '}${a.changes.map(fmtChange).join('; ')}`) : null,
+      a.more ? h('span', { class: 'muted' }, ` (and ${a.more} more not listed)`) : null));
+}
+
+// The entries about one asset, newest first.
+function historyOf(key) {
+  return state.meta.activity.filter((a) => a.assets && a.assets.includes(key));
 }
 
 // ------------------------------------------------------------ batch undo
@@ -401,6 +576,11 @@ function describeBatch(patch, n) {
   if ('license' in patch) return `Set license to "${patch.license}" on ${what}`;
   if (patch.addTags) return `Added #${patch.addTags.join(' #')} to ${what}`;
   if (patch.removeTags) return `Removed #${patch.removeTags.join(' #')} from ${what}`;
+  if (patch.custom) {
+    const [cid, v] = Object.entries(patch.custom)[0];
+    const def = fieldDefs().find((f) => f.id === cid) || { name: 'a field', type: 'text' };
+    return v === '' || v == null ? `Cleared ${def.name} on ${what}` : `Set ${def.name} to "${fmtCustom(def, v)}" on ${what}`;
+  }
   if (patch.addToolIds) {
     const names = patch.addToolIds.map((id) => (state.meta.tools.find((t) => t.id === id) || { name: 'a tool' }).name);
     return `Linked ${names.join(', ')} to ${what}`;
@@ -409,7 +589,10 @@ function describeBatch(patch, n) {
 }
 
 async function batchEdit(items, patch) {
-  const fields = [...new Set(Object.keys(patch).map((k) => PATCH_FIELDS[k]).filter(Boolean))];
+  const fields = [...new Set([
+    ...Object.keys(patch).map((k) => PATCH_FIELDS[k]).filter(Boolean),
+    ...Object.keys(patch.custom || {}).map((cid) => `custom.${cid}`),
+  ])];
   const snap = { fields, assets: {}, external: {} };
   for (const it of items) {
     const m = itemMetaOf(it);
@@ -419,7 +602,7 @@ async function batchEdit(items, patch) {
   }
   const pid = state.pid;
   const label = describeBatch(patch, items.length);
-  const meta = await updateItems(items, patch);
+  const meta = await updateItems(items, patch, label);
   if (!meta || !fields.length) return meta;
   const entry = { pid, snap, label };
   state.undo.push(entry);
@@ -664,7 +847,16 @@ function appSettingsDialog() {
     title: 'App settings',
     wide: true,
     body: h('div', null,
-      h('div', { class: 'pref-group first' }, 'Appearance'),
+      h('div', { class: 'pref-group first' }, 'You'),
+      pref('Your name', 'Shown on the changes you make, so your team can see who did what. Each PC sets its own.',
+        h('input', { type: 'text', style: 'max-width:320px', value: (state.prefs && state.prefs.userName) || '', placeholder: (state.appInfo && state.appInfo.defaultUserName) || 'Your name', onchange: async (e) => {
+          const saved = await guard(() => api.prefs.set({ userName: e.target.value }));
+          if (saved) {
+            state.prefs = saved;
+            toast(saved.userName ? `Your changes will show as "${saved.userName}".` : `Your changes will show as "${state.appInfo.defaultUserName}", your Windows user name.`);
+          }
+        } })),
+      h('div', { class: 'pref-group' }, 'Appearance'),
       pref('Theme', 'System follows the light or dark mode set in Windows.',
         segmented('theme', [['system', 'System'], ['dark', 'Dark'], ['light', 'Light']])),
       pref('Interface size', 'Scales text and controls across the whole app.',
@@ -1209,7 +1401,7 @@ function viewOverview() {
           issues.length > 12 ? h('button', { class: 'linklike', style: 'margin-top:8px', onclick: () => goAssets({ only: 'issues' }) }, `Show all ${issues.length} asset issues`) : null,
           issues.length + toolIssues.length + missingEngines.length ? null : h('div', { class: 'muted' }, 'Nothing to fix.')),
         h('div', { class: 'panel' }, h('h3', null, 'Recent activity'),
-          state.meta.activity.slice(0, 8).map((a) => h('div', { class: 'activity-item' }, h('time', null, fmtDate(a.at)), h('span', null, a.text)))))),
+          state.meta.activity.slice(0, 8).map((a) => activityRow(a))))),
   ];
 }
 
@@ -1442,7 +1634,7 @@ function viewAssets() {
     }));
   } else {
     body = h('table', { class: 'list' },
-      h('thead', null, h('tr', null, ['Name', 'Folder', 'Type', 'Status', 'Origin', 'Tags', 'Size', 'Modified'].map((c) => h('th', null, c)))),
+      h('thead', null, h('tr', null, ['Name', 'Folder', 'Type', 'Status', 'Origin', 'Tags', ...fieldDefs().map((f) => f.name), 'Size', 'Modified'].map((c) => h('th', null, c)))),
       h('tbody', { onkeydown: (e) => onAssetKey(e, items) }, shown.map((it) => {
         const m = itemMetaOf(it);
         const dir = it.rel.includes('/') ? it.rel.slice(0, it.rel.lastIndexOf('/')) : '';
@@ -1453,6 +1645,7 @@ function viewAssets() {
           h('td', null, m.status ? (STATUSES[m.status] || { label: m.status }).label : ''),
           h('td', null, m.origin ? ORIGINS[m.origin] : ''),
           h('td', null, (m.tags || []).map((t) => h('span', { class: 'chip' }, t))),
+          fieldDefs().map((f) => h('td', { class: 'nowrap ellipsis', style: 'max-width:180px' }, fmtCustom(f, (m.custom || {})[f.id]))),
           h('td', { class: 'muted nowrap' }, it.kind === 'file' ? fmtSize(it.size) : ''),
           h('td', { class: 'muted nowrap' }, it.kind === 'file' ? new Date(it.mtime).toLocaleDateString() : ''));
       })));
@@ -1564,8 +1757,28 @@ function singleDetail(item) {
     h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: !!m.attribution, onchange: (e) => save({ attribution: e.target.checked }) }), 'Attribution required in credits'),
     h('div', { class: 'section-h' }, 'Made with'),
     toolChecks(m.toolIds || [], (tid, on) => save({ toolIds: on ? [...(m.toolIds || []), tid] : (m.toolIds || []).filter((x) => x !== tid) })),
+    fieldDefs().length ? [h('div', { class: 'section-h' }, 'Custom fields'),
+      fieldDefs().map((def) => field(def.name, customControl(def, (m.custom || {})[def.id], (v) => save({ custom: { [def.id]: v } }))))] : null,
     h('div', { class: 'section-h' }, 'Notes'),
-    h('textarea', { 'data-fk': 'notes', value: m.notes || '', placeholder: 'Anything worth remembering about this asset', onchange: (e) => save({ notes: e.target.value }) }));
+    h('textarea', { 'data-fk': 'notes', value: m.notes || '', placeholder: 'Anything worth remembering about this asset', onchange: (e) => save({ notes: e.target.value }) }),
+    historySection(item));
+}
+
+// Who changed this asset and how, from the project's Activity.
+function historySection(item) {
+  const all = historyOf(item.key);
+  const LIMIT = 10;
+  const expanded = state.historyFor === item.key;
+  const list = expanded ? all : all.slice(0, LIMIT);
+  return [
+    h('div', { class: 'section-h' }, 'History'),
+    all.length
+      ? h('div', { class: 'history' }, list.map((a) => h('div', { class: 'history-item' },
+        h('div', { class: 'muted' }, `${fmtDate(a.at)}${a.by ? `, ${a.by}` : ''}`),
+        h('div', null, a.changes ? a.changes.map(fmtChange).join('; ') : a.text))))
+      : h('div', { class: 'muted' }, 'No changes recorded yet. Changes made from now on show here, with who made them.'),
+    all.length > LIMIT ? h('button', { class: 'linklike', style: 'margin-top:6px', onclick: () => { state.historyFor = expanded ? null : item.key; renderDetail(); } }, expanded ? 'Show fewer' : `Show all ${all.length}`) : null,
+  ];
 }
 
 function batchDetail(items) {
@@ -1587,7 +1800,9 @@ function batchDetail(items) {
     h('div', { class: 'section-h' }, 'Add "made with" tool'),
     state.meta.tools.length
       ? select({ '': '— choose a tool —', ...Object.fromEntries(state.meta.tools.map((t) => [t.id, t.name])) }, '', { onchange: (e) => e.target.value && save({ addToolIds: [e.target.value] }) })
-      : h('div', { class: 'muted' }, 'No tools tracked yet.'));
+      : h('div', { class: 'muted' }, 'No tools tracked yet.'),
+    fieldDefs().length ? [h('div', { class: 'section-h' }, 'Custom fields'),
+      fieldDefs().map((def) => field(`Set ${def.name}`, customBatchControl(def, (v) => save({ custom: { [def.id]: v } }))))] : null);
 }
 
 async function externalDialog(existing) {
@@ -1810,11 +2025,14 @@ const csvCell = (v) => {
 };
 function assetsCsv() {
   const toolName = new Map(state.meta.tools.map((t) => [t.id, t.name]));
-  const rows = [['name', 'path', 'type', 'kind', 'status', 'origin', 'author', 'license', 'source_url', 'attribution_required', 'tags', 'made_with', 'notes']];
+  const defs = fieldDefs();
+  const rows = [['name', 'path', 'type', 'kind', 'status', 'origin', 'author', 'license', 'source_url', 'attribution_required', 'tags', 'made_with', 'notes', ...defs.map((f) => f.name)]];
   for (const it of buildItems()) {
     const m = itemMetaOf(it);
     if (!Object.keys(m).length && it.kind === 'file') continue;
-    rows.push([it.name, it.rel, it.category, it.kind, m.status || '', m.origin || '', m.author || '', m.license || '', m.sourceUrl || '', m.attribution ? 'yes' : '', (m.tags || []).join(';'), (m.toolIds || []).map((i) => toolName.get(i)).filter(Boolean).join(';'), m.notes || '']);
+    const custom = m.custom || {};
+    rows.push([it.name, it.rel, it.category, it.kind, m.status || '', m.origin || '', m.author || '', m.license || '', m.sourceUrl || '', m.attribution ? 'yes' : '', (m.tags || []).join(';'), (m.toolIds || []).map((i) => toolName.get(i)).filter(Boolean).join(';'), m.notes || '',
+      ...defs.map((f) => (f.type === 'yesno' ? (custom[f.id] ? 'yes' : '') : custom[f.id] ?? ''))]);
   }
   return rows.map((r) => r.map(csvCell).join(',')).join('\r\n');
 }
@@ -1913,7 +2131,7 @@ function viewCredits() {
 // ------------------------------------------------------------ activity, settings
 function viewActivity() {
   if (!state.meta.activity.length) return h('div', { class: 'empty' }, 'No activity yet.');
-  return h('div', null, state.meta.activity.map((a) => h('div', { class: 'activity-item' }, h('time', null, fmtDate(a.at)), h('span', null, a.text))));
+  return h('div', null, state.meta.activity.map((a) => activityRow(a)));
 }
 
 function viewSettings() {
@@ -1933,6 +2151,7 @@ function viewSettings() {
           toast('Saved');
         }
       } }, 'Save')),
+    fieldsPanel(),
     h('div', { class: 'panel' },
       h('h3', null, 'Storage'),
       h('dl', { class: 'kv' }, h('dt', null, 'Folder'), h('dd', null, proj ? proj.root : ''), h('dt', null, 'Metadata'), h('dd', { class: 'mono' }, '.vgbuilder/project.json')),

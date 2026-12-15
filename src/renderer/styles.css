@@ -150,7 +150,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .btn.icon { padding: 2px 7px; }
 .btn:disabled { opacity: .5; cursor: default; }
 
-input[type=text], input[type=search], input[type=url], select, textarea {
+input[type=text], input[type=search], input[type=url], input[type=date], input[type=number], select, textarea {
   background: var(--input); border: 1px solid var(--line); border-radius: var(--r-s); padding: 6px 9px; width: 100%;
 }
 textarea { resize: vertical; min-height: 64px; }
@@ -414,3 +414,17 @@ table.list tr:focus-visible { outline: 2px solid var(--accent-line); outline-off
 .check-row.pass .check-text { color: var(--muted); }
 .check-text { flex: 1; }
 .check-row .linklike { flex: none; }
+
+/* custom fields (Project settings) */
+.field-def { display: grid; grid-template-columns: minmax(120px, 1fr) 2fr auto auto; gap: 10px; align-items: center; padding: 7px 0; border-top: 1px solid var(--row-line); }
+.field-def-name { font-weight: 600; }
+.field-def .muted { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.field-def-tools { display: flex; gap: 4px; }
+table.list th { white-space: nowrap; }
+
+/* who did what */
+.activity-who { flex: none; width: 130px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.activity-who.muted { font-weight: 400; }
+.activity-what { flex: 1; min-width: 0; }
+.history-item { padding: 6px 0; border-bottom: 1px solid var(--row-line); font-size: 12px; }
+.history-item .muted { font-size: 11px; }

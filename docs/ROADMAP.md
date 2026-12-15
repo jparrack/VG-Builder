@@ -119,3 +119,69 @@ Tell users when a newer version is on GitHub, and make updating one click.
   - Duplicate detection (identical files in several folders).
   - Per-asset change history from the Activity log.
   - Design doc export to PDF.
+  - Undo for single-asset edits.
+
+## 7. Ideas from comparing with Anchorpoint (December 2026)
+
+Anchorpoint is a Git and file-pipeline tool. VG Builder stays a read-only
+record-keeping and compliance tool, so it doesn't take on Git operations,
+file locking, binary sync, drive mapping or batch rename. Ideas that fit,
+in suggested order:
+
+1. ~~**Custom fields**~~ done. Defined in Project settings, with the types
+   Text, Choice, Date, Number and Yes/No. Fields appear in the asset details,
+   the batch panel (with per-field undo), List view columns, search and the
+   assets CSV.
+
+   Follow-ups:
+   - Filter by a field's value (for now, search finds values).
+   - Sort by a field.
+   - Show chosen fields on grid tiles.
+2. **Tasks linked to assets,** such as "Needs rigging" on `hero.blend`. The
+   design doc's scope checklists could link to the assets they cover.
+3. **Import metadata from CSV:** bulk-set origin, license, source link and
+   custom fields from a marketplace or purchase spreadsheet, matched by file
+   name or path.
+4. **Read-only Git status:** show which assets are changed, untracked or
+   LFS-locked, and who last changed them. A viewer only, not a Git client.
+5. **Real thumbnails for `.blend` files:** render them with the Blender
+   install that VG Builder already detects.
+6. **Release package zip:** credits, license texts and the release-check
+   report in one archive for a publisher or storefront.
+
+
+## 8. Team tools (serverless)
+
+Build on the shared folder; no accounts or server. Team data should also work
+when `.vgbuilder` is committed to Git. Rule: **each person writes only their
+own files** (append-only, for example `events/<person>-<month>.jsonl`) for
+comments, claims and presence. Then the share never has write conflicts and
+Git merges cleanly. Asset metadata keeps the re-read-before-write approach.
+
+1. ~~**Know who did what**~~ done.
+   - "Your name" in App settings, defaulting to the Windows user name.
+   - Activity entries record `by`, the asset refs they concern, and
+     field-level changes for single-asset edits. Edits to the same asset by
+     the same person within 2 minutes merge. The log keeps 2,000 entries.
+   - Each asset's details end with a History section. Entries from before
+     names were kept show "—".
+2. **Coordinate work.**
+   - A built-in "Assigned to", a "My work" view, and an "Assigned to me"
+     filter.
+   - "I'm working on this" claims: a soft lock that expires, shown on the
+     tile, with a warning before someone else edits. Files are never locked.
+   - Tasks linked to assets (section 7) become assignable.
+3. **Talk about assets.**
+   - Comment threads on assets and design doc sections, with @mentions.
+   - Review workflow: request review from a person, then Approve or Request
+     changes, with the reviewer and date recorded.
+   - Later: drawing notes on images.
+4. **Stay aware.**
+   - Presence ("Alex is in Lanternfall") from small heartbeat files.
+   - In-app notifications for mentions, assignments and review requests,
+     picked up by the existing 30-second shared-folder check.
+   - Optional Discord/Slack webhook ("hero.psd approved by Alex").
+
+Not planned for now: live co-editing of the design doc (keep the conflict-copy
+approach), or accounts and logins (they only make sense with a hosted
+backend).

@@ -22,9 +22,11 @@ const { EventEmitter } = require('node:events');
 const META_DIR = '.vgbuilder';
 const META_FILE = 'project.json';
 const SCHEMA = 1;
-const MAX_ACTIVITY = 500;
+const MAX_ACTIVITY = 2000;
+const MAX_REFS = 1000; // asset references kept per Activity entry
+const MERGE_MS = 2 * 60e3; // successive edits to one asset by one person merge
 
-const ASSET_FIELDS = ['tags', 'status', 'origin', 'author', 'license', 'sourceUrl', 'attribution', 'notes', 'toolIds'];
+const ASSET_FIELDS = ['tags', 'status', 'origin', 'author', 'license', 'sourceUrl', 'attribution', 'notes', 'toolIds', 'custom'];
 const TOOL_FIELDS = ['name', 'category', 'version', 'license', 'cost', 'url', 'usedFor', 'notes', 'source'];
 const EXTERNAL_FIELDS = ['name', 'category', ...ASSET_FIELDS];
 
@@ -33,6 +35,14 @@ const ONLINE_TTL = 10000; // ms between reachability checks of the shared folder
 const uid = () => crypto.randomUUID();
 const sha1 = (text) => crypto.createHash('sha1').update(text).digest('hex');
 const pcName = () => (os.hostname() || 'PC').replace(/[^\w.-]+/g, '_');
+const defaultUserName = () => osUserName() || pcName();
+const osUserName = () => {
+  try {
+    return os.userInfo().username || '';
+  } catch {
+    return '';
+  }
+};
 const fileStamp = (d = new Date()) => {
   const p = (n) => String(n).padStart(2, '0');
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}_${p(d.getHours())}-${p(d.getMinutes())}-${p(d.getSeconds())}`;
@@ -88,12 +98,66 @@ async function writeTextAtomic(file, text) {
 const str = (v, max = 2000) => (v == null ? '' : String(v).slice(0, max));
 const strList = (v) => (Array.isArray(v) ? [...new Set(v.map((s) => str(s, 200).trim()).filter(Boolean))] : []);
 
+// ---- custom fields
+// A project defines its own asset fields; each asset keeps its values in
+// `custom`, keyed by field id. Empty values ('', null, false) are not stored.
+const FIELD_TYPES = ['text', 'choice', 'date', 'number', 'yesno'];
+const FIELD_ID = /^[\w-]{1,40}$/;
+const MAX_FIELDS = 50;
+
+function cleanFieldDefs(list) {
+  const seen = new Set();
+  const out = [];
+  for (const f of Array.isArray(list) ? list : []) {
+    if (!f || typeof f !== 'object') continue;
+    // typeof check: RegExp.test(undefined) would accept the word "undefined".
+    let id = typeof f.id === 'string' && FIELD_ID.test(f.id) ? f.id : 'f' + uid().slice(0, 8);
+    while (seen.has(id)) id = 'f' + uid().slice(0, 8);
+    seen.add(id);
+    const type = FIELD_TYPES.includes(f.type) ? f.type : 'text';
+    out.push({ id, name: str(f.name, 80).trim() || 'Untitled field', type, options: type === 'choice' ? strList(f.options).slice(0, 100) : [] });
+    if (out.length >= MAX_FIELDS) break;
+  }
+  return out;
+}
+
+function cleanCustomValue(v) {
+  if (v === true) return true;
+  if (typeof v === 'number') return Number.isFinite(v) ? v : undefined;
+  if (v == null || v === false) return undefined;
+  const t = str(v, 2000);
+  return t === '' ? undefined : t;
+}
+
+function cleanCustom(v) {
+  const out = {};
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return out;
+  for (const [k, val] of Object.entries(v).slice(0, 200)) {
+    const c = cleanCustomValue(val);
+    if (FIELD_ID.test(k) && c !== undefined) out[k] = c;
+  }
+  return out;
+}
+
+// Apply a partial update: an empty value removes that field's value.
+function mergeCustom(cur, patch) {
+  const out = cleanCustom(cur);
+  for (const [k, v] of Object.entries(patch && typeof patch === 'object' ? patch : {})) {
+    if (!FIELD_ID.test(k)) continue;
+    const c = cleanCustomValue(v);
+    if (c === undefined) delete out[k];
+    else out[k] = c;
+  }
+  return out;
+}
+
 function cleanAssetFields(src) {
   const out = {};
   for (const k of ASSET_FIELDS) {
     if (!(k in src)) continue;
     if (k === 'tags' || k === 'toolIds') out[k] = strList(src[k]);
     else if (k === 'attribution') out[k] = !!src[k];
+    else if (k === 'custom') out[k] = cleanCustom(src[k]);
     else out[k] = str(src[k]);
   }
   return out;
@@ -102,7 +166,7 @@ function cleanAssetFields(src) {
 function isEmptyAsset(a) {
   return ASSET_FIELDS.every((k) => {
     const v = a[k];
-    return v == null || v === '' || v === false || (Array.isArray(v) && v.length === 0);
+    return v == null || v === '' || v === false || (Array.isArray(v) && v.length === 0) || (k === 'custom' && typeof v === 'object' && !Object.keys(v).length);
   });
 }
 
@@ -121,19 +185,43 @@ function normalizeProject(m) {
     assets: obj(m.assets),
     external: arr(m.external),
     activity: arr(m.activity),
+    fields: cleanFieldDefs(m.fields),
   };
 }
 
 const THEMES = ['system', 'dark', 'light'];
 const ZOOMS = [0.9, 1, 1.1, 1.25];
 // Invalid values fall back to `base` (the current prefs, or the defaults).
-function normalizePrefs(p, base = { theme: 'dark', zoom: 1, autoUpdate: true }) { // the app was dark-only before themes existed
+function normalizePrefs(p, base = { theme: 'dark', zoom: 1, autoUpdate: true, userName: '' }) { // the app was dark-only before themes existed
   const o = p && typeof p === 'object' ? p : {};
   return {
     theme: THEMES.includes(o.theme) ? o.theme : base.theme,
     zoom: ZOOMS.includes(o.zoom) ? o.zoom : base.zoom,
     autoUpdate: typeof o.autoUpdate === 'boolean' ? o.autoUpdate : base.autoUpdate !== false,
+    // The name shown on this person's changes; empty means the Windows user name.
+    userName: typeof o.userName === 'string' ? o.userName.trim().slice(0, 60) : base.userName || '',
   };
+}
+
+// What changed between two versions of an asset, field by field. Notes text
+// isn't copied into the log, only that it changed.
+function diffAsset(prev, next) {
+  const out = [];
+  // '', false, [] and a missing value all mean "not set".
+  const norm = (v) => (v == null || v === '' || v === false || (Array.isArray(v) && !v.length) ? null : v);
+  const same = (a, b) => JSON.stringify(norm(a)) === JSON.stringify(norm(b));
+  for (const k of ASSET_FIELDS) {
+    if (k === 'custom') {
+      const a = (prev && prev.custom) || {};
+      const b = (next && next.custom) || {};
+      for (const cid of new Set([...Object.keys(a), ...Object.keys(b)])) {
+        if (!same(a[cid], b[cid])) out.push({ f: `custom.${cid}`, from: norm(a[cid]), to: norm(b[cid]) });
+      }
+    } else if (!same(prev && prev[k], next && next[k])) {
+      out.push(k === 'notes' ? { f: 'notes' } : { f: k, from: norm(prev && prev[k]), to: norm(next && next[k]) });
+    }
+  }
+  return out;
 }
 
 function normalizeStorage(s) {
@@ -560,8 +648,40 @@ class Store extends EventEmitter {
     });
   }
 
-  log(meta, text) {
-    meta.activity.unshift({ at: new Date().toISOString(), text: str(text, 500) });
+  // Who this PC's changes are shown as.
+  userName() {
+    return this.config.prefs.userName || defaultUserName();
+  }
+
+  // Record a change in the project's Activity. extra.assets: refs ('f:<rel>'
+  // or 'x:<id>') the entry is about; extra.changes: field-level changes for
+  // one asset; extra.system: done by the app itself (no person).
+  log(meta, text, extra = {}) {
+    const now = new Date();
+    const entry = { at: now.toISOString(), text: str(text, 500) };
+    if (extra.system) entry.sys = true; // done by the app itself
+    else entry.by = this.userName();
+    if (extra.assets && extra.assets.length) {
+      entry.assets = strList(extra.assets).slice(0, MAX_REFS);
+      if (extra.assets.length > MAX_REFS) entry.more = extra.assets.length - MAX_REFS;
+    }
+    if (extra.changes && extra.changes.length) entry.changes = extra.changes;
+    // Merge successive edits to the same single asset by the same person.
+    const top = meta.activity[0];
+    if (entry.changes && entry.assets && entry.assets.length === 1 && top && top.changes && top.by === entry.by
+      && top.assets && top.assets.length === 1 && top.assets[0] === entry.assets[0] && now - Date.parse(top.at) < MERGE_MS) {
+      const merged = top.changes.map((c) => ({ ...c }));
+      for (const c of entry.changes) {
+        const old = merged.find((x) => x.f === c.f);
+        if (!old) merged.push(c);
+        else if ('to' in c) old.to = c.to;
+      }
+      const kept = merged.filter((c) => c.f === 'notes' || JSON.stringify(c.from ?? null) !== JSON.stringify(c.to ?? null));
+      meta.activity.shift();
+      if (!kept.length) return; // changed back: nothing left to record
+      entry.changes = kept;
+    }
+    meta.activity.unshift(entry);
     if (meta.activity.length > MAX_ACTIVITY) meta.activity.length = MAX_ACTIVITY;
   }
 
@@ -633,18 +753,57 @@ class Store extends EventEmitter {
     });
   }
 
-  updateAssets(id, rels, patch) {
+  // opts.note: wording for a batch entry in Activity; opts.extraRefs: other
+  // items (external assets) that are part of the same batch.
+  updateAssets(id, rels, patch, opts = {}) {
     return this.mutate(id, (m) => {
       const base = cleanAssetFields(patch);
-      for (const rel of strList(rels)) {
-        const next = { ...(m.assets[rel] || {}), ...base };
+      delete base.custom; // merged per field below, not replaced
+      const list = strList(rels);
+      const refs = [...list.map((r) => `f:${r}`), ...strList(opts.extraRefs)];
+      for (const rel of list) {
+        const before = m.assets[rel] || {};
+        const next = { ...before, ...base };
+        if (patch.custom) {
+          next.custom = mergeCustom(next.custom, patch.custom);
+          if (!Object.keys(next.custom).length) delete next.custom;
+        }
         if (patch.addTags) next.tags = strList([...(next.tags || []), ...strList(patch.addTags)]);
         if (patch.removeTags) next.tags = (next.tags || []).filter((t) => !patch.removeTags.includes(t));
         if (patch.addToolIds) next.toolIds = strList([...(next.toolIds || []), ...strList(patch.addToolIds)]);
         if (isEmptyAsset(next)) delete m.assets[rel];
         else m.assets[rel] = next;
+        if (refs.length === 1) {
+          const changes = diffAsset(before, m.assets[rel] || {});
+          if (changes.length) this.log(m, `Edited ${path.posix.basename(rel)}`, { assets: refs, changes });
+        }
       }
-      if (rels.length > 1) this.log(m, `Batch-edited ${rels.length} assets`);
+      if (refs.length > 1) this.log(m, str(opts.note, 500) || `Batch-edited ${refs.length} assets`, { assets: refs });
+    });
+  }
+
+  // Replace the project's custom field definitions. Values of fields that
+  // were removed are deleted from every asset.
+  setFields(id, defs) {
+    return this.mutate(id, (m) => {
+      const next = cleanFieldDefs(defs);
+      const keep = new Set(next.map((f) => f.id));
+      const removed = m.fields.filter((f) => !keep.has(f.id));
+      // Drop values of removed fields, and any value no field owns.
+      const prune = (target) => {
+        if (!target.custom) return;
+        for (const k of Object.keys(target.custom)) if (!keep.has(k)) delete target.custom[k];
+        if (!Object.keys(target.custom).length) delete target.custom;
+      };
+      for (const [rel, a] of Object.entries(m.assets)) {
+        prune(a);
+        if (isEmptyAsset(a)) delete m.assets[rel];
+      }
+      for (const x of m.external) prune(x);
+      const added = next.filter((f) => !m.fields.some((o) => o.id === f.id));
+      m.fields = next;
+      this.log(m, added.length === 1 && !removed.length ? `Added custom field "${added[0].name}"`
+        : removed.length === 1 && !added.length ? `Removed custom field "${removed[0].name}"` : 'Custom fields updated');
     });
   }
 
@@ -653,12 +812,18 @@ class Store extends EventEmitter {
   // fields the batch didn't touch) are left alone.
   // snap: { fields: [...], assets: { rel: meta | null }, external: { id: meta } }
   restoreAssets(id, snap, note) {
-    const fields = strList(snap && snap.fields).filter((f) => ASSET_FIELDS.includes(f));
+    // 'custom.<id>' restores one custom field, leaving the others alone.
+    const fields = strList(snap && snap.fields).filter((f) => (ASSET_FIELDS.includes(f) && f !== 'custom') || /^custom\.[\w-]{1,40}$/.test(f));
     if (!fields.length) throw new Error('Nothing to undo.');
     const put = (target, prev) => {
       const p = cleanAssetFields(prev && typeof prev === 'object' ? prev : {});
       for (const f of fields) {
-        if (f in p) target[f] = p[f];
+        if (f.startsWith('custom.')) {
+          const cid = f.slice(7);
+          const val = p.custom ? p.custom[cid] : undefined;
+          target.custom = mergeCustom(target.custom, { [cid]: val === undefined ? null : val });
+          if (!Object.keys(target.custom).length) delete target.custom;
+        } else if (f in p) target[f] = p[f];
         else delete target[f];
       }
     };
@@ -673,14 +838,15 @@ class Store extends EventEmitter {
         const x = m.external.find((e) => e.id === xid);
         if (x) put(x, prev);
       }
-      this.log(m, str(note, 500) || 'Undid a batch edit');
+      const refs = [...Object.keys((snap && snap.assets) || {}).map((r) => `f:${r}`), ...Object.keys((snap && snap.external) || {}).map((x) => `x:${x}`)];
+      this.log(m, str(note, 500) || 'Undid a batch edit', { assets: refs });
     });
   }
 
   forgetAssets(id, rels) {
     return this.mutate(id, (m) => {
       for (const rel of strList(rels)) delete m.assets[rel];
-      this.log(m, `Forgot metadata for ${rels.length} missing file(s)`);
+      this.log(m, `Forgot metadata for ${rels.length} missing file(s)`, { assets: strList(rels).map((r) => `f:${r}`) });
     });
   }
 
@@ -689,18 +855,25 @@ class Store extends EventEmitter {
       if (!m.assets[from]) throw new Error('Nothing to relink.');
       m.assets[to] = { ...m.assets[from], ...(m.assets[to] || {}) };
       delete m.assets[from];
-      this.log(m, `Relinked metadata: ${from} → ${to}`);
+      this.log(m, `Relinked metadata: ${from} → ${to}`, { assets: [`f:${from}`, `f:${to}`] });
     });
   }
 
-  upsertExternal(id, item) {
+  // opts.quiet: part of a batch, which logs one entry for all items.
+  upsertExternal(id, item, opts = {}) {
     return this.mutate(id, (m) => {
       const clean = { ...cleanAssetFields(item), name: str(item.name, 300).trim() || 'Unnamed asset', category: str(item.category, 50) || 'other' };
       const i = m.external.findIndex((x) => x.id === item.id);
-      if (i >= 0) m.external[i] = { ...m.external[i], ...clean };
-      else {
-        m.external.push({ id: uid(), createdAt: new Date().toISOString(), ...clean });
-        this.log(m, `Added external asset "${clean.name}"`);
+      if (i >= 0) {
+        const before = m.external[i];
+        m.external[i] = { ...before, ...clean };
+        const changes = diffAsset(before, m.external[i]);
+        for (const k of ['name', 'category']) if (before[k] !== clean[k]) changes.unshift({ f: k, from: before[k] ?? null, to: clean[k] });
+        if (changes.length && !opts.quiet) this.log(m, `Edited external asset "${clean.name}"`, { assets: [`x:${before.id}`], changes });
+      } else {
+        const x = { id: uid(), createdAt: new Date().toISOString(), ...clean };
+        m.external.push(x);
+        this.log(m, `Added external asset "${clean.name}"`, { assets: [`x:${x.id}`] });
       }
     });
   }
@@ -709,7 +882,7 @@ class Store extends EventEmitter {
     return this.mutate(id, (m) => {
       const x = m.external.find((x) => x.id === extId);
       m.external = m.external.filter((x) => x.id !== extId);
-      if (x) this.log(m, `Removed external asset "${x.name}"`);
+      if (x) this.log(m, `Removed external asset "${x.name}"`, { assets: [`x:${x.id}`] });
     });
   }
 
@@ -800,8 +973,8 @@ class Store extends EventEmitter {
     return this.mutate(id, (m) => {
       if (prev != null) {
         const d = count - prev;
-        this.log(m, `Scan: ${count} files (${d >= 0 ? '+' : ''}${d})`);
-      } else this.log(m, `First scan: ${count} files`);
+        this.log(m, `Scan: ${count} files (${d >= 0 ? '+' : ''}${d})`, { system: true });
+      } else this.log(m, `First scan: ${count} files`, { system: true });
       m.lastScan = { count, at: new Date().toISOString() };
     });
   }
@@ -815,4 +988,4 @@ function cleanGdd(doc, stampNow) {
   };
 }
 
-module.exports = { Store, META_DIR, SHARED_DIR, samePath, THEMES, ZOOMS, readText, readJson, writeTextAtomic, writeJsonAtomic, fileStamp, pcName, withTimeout };
+module.exports = { Store, defaultUserName, META_DIR, SHARED_DIR, samePath, THEMES, ZOOMS, readText, readJson, writeTextAtomic, writeJsonAtomic, fileStamp, pcName, withTimeout };

@@ -4,7 +4,7 @@ const path = require('node:path');
 const fs = require('node:fs');
 const fsp = fs.promises;
 const { pathToFileURL } = require('node:url');
-const { Store, META_DIR } = require('./store');
+const { Store, defaultUserName, META_DIR } = require('./store');
 const { scanProject, detectTools, categorize } = require('./scanner');
 const { detectInstalled, inspectPath, sortItems, versionMatches, KNOWN_NAMES, KNOWN_CATEGORIES } = require('./installed');
 
@@ -269,11 +269,12 @@ const handlers = {
   'gdd:get': (id) => store.getGdd(id),
   'gdd:save': (id, doc) => store.saveGdd(id, doc),
   'gdd:check': (id) => store.checkGdd(id),
-  'assets:update': (id, rels, patch) => store.updateAssets(id, rels, patch || {}),
+  'assets:update': (id, rels, patch, opts) => store.updateAssets(id, rels, patch || {}, opts || {}),
   'assets:forget': (id, rels) => store.forgetAssets(id, rels),
   'assets:restore': (id, snap, note) => store.restoreAssets(id, snap || {}, note),
+  'fields:set': (id, defs) => store.setFields(id, defs),
   'assets:relink': (id, from, to) => store.relinkAsset(id, from, to),
-  'external:upsert': (id, item) => store.upsertExternal(id, item || {}),
+  'external:upsert': (id, item, opts) => store.upsertExternal(id, item || {}, opts || {}),
   'external:remove': (id, extId) => store.removeExternal(id, extId),
   'tools:upsert': (id, tools) => store.upsertTools(id, Array.isArray(tools) ? tools : [tools]),
   'tools:remove': (id, toolId) => store.removeTool(id, toolId),
@@ -434,7 +435,7 @@ const handlers = {
     const st = updater.status();
     return shell.openExternal((st.latest && st.latest.notesUrl) || st.releasesPage);
   },
-  'app:info': () => ({ version: app.getVersion(), portable: installer.isPortableBuild(), installed: installer.isInstalledCopy(), installDir: installer.installDir() }),
+  'app:info': () => ({ defaultUserName: defaultUserName(), version: app.getVersion(), portable: installer.isPortableBuild(), installed: installer.isInstalledCopy(), installDir: installer.installDir() }),
 };
 
 for (const [channel, fn] of Object.entries(handlers)) {

@@ -50,12 +50,16 @@ const backup = require('../src/backup');
   assert.ok(fs.existsSync(path.join(projB, '.vgbuilder', 'project.json')), 'B gets a local mirror');
 
   // --- Edits from both PCs add up instead of overwriting each other.
+  await pcA.setPrefs({ userName: 'Alex' });
+  await pcB.setPrefs({ userName: 'Sam' });
   await pcA.getProject(id); // A has it cached
   await pcB.updateAssets(id, ['hero.png'], { status: 'wip' });
   await pcA.updateAssets(id, ['hero.png'], { addTags: ['fromA'] });
   let m = await pcB.getProject(id);
   assert.equal(m.assets['hero.png'].status, 'wip');
   assert.deepEqual(m.assets['hero.png'].tags, ['local', 'fromA'], 'B sees A\'s later edit (cache refreshed)');
+  const names = m.activity.filter((e) => e.assets && e.assets.includes('f:hero.png') && e.by).map((e) => e.by);
+  assert.deepEqual(names.slice(0, 2), ['Alex', 'Sam'], 'the shared log keeps who made each PC\'s edit');
 
   // --- Shared tool library is merged across PCs.
   await pcA.upsertTools(id, [{ name: 'Blender', category: '3D / DCC', license: 'GPL' }]);

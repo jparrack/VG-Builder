@@ -20,10 +20,13 @@ contextBridge.exposeInMainWorld('vg', {
   },
   assets: {
     scan: (id) => call('assets:scan', id),
-    update: (id, rels, patch) => call('assets:update', id, rels, patch),
+    update: (id, rels, patch, opts) => call('assets:update', id, rels, patch, opts),
     forget: (id, rels) => call('assets:forget', id, rels),
     restore: (id, snap, note) => call('assets:restore', id, snap, note),
     relink: (id, from, to) => call('assets:relink', id, from, to),
+  },
+  fields: {
+    set: (id, defs) => call('fields:set', id, defs),
   },
   gdd: {
     get: (id) => call('gdd:get', id),
@@ -31,7 +34,7 @@ contextBridge.exposeInMainWorld('vg', {
     check: (id) => call('gdd:check', id),
   },
   external: {
-    upsert: (id, item) => call('external:upsert', id, item),
+    upsert: (id, item, opts) => call('external:upsert', id, item, opts),
     remove: (id, extId) => call('external:remove', id, extId),
   },
   tools: {
