@@ -1629,7 +1629,9 @@ function gddMarkdown(doc) {
 
 async function loadGdd() {
   const pid = state.pid;
-  state.gdd = { pid, loading: true, doc: null, sel: null, mode: 'edit', dirty: false, savedAt: null, timer: null };
+  // history: per-section undo/redo (Map sectionId -> {undo, redo, last, kind}).
+  // remote: a newer version saved elsewhere that the user hasn't loaded yet.
+  state.gdd = { pid, loading: true, doc: null, sel: null, mode: 'edit', dirty: false, savedAt: null, timer: null, history: new Map(), remote: null, dismissedHash: null };
   const doc = await guard(() => api.gdd.get(pid));
   if (!state.gdd || state.gdd.pid !== pid) return;
   state.gdd.loading = false;
@@ -1675,6 +1677,8 @@ function flushGdd() {
       g.doc = { title: saved.title, sections: saved.sections };
       g.sel = g.doc.sections.some((s) => s.id === g.sel) ? g.sel : (g.doc.sections[0] || {}).id || null;
       g.savedAt = saved.updatedAt;
+      g.history.clear();
+      g.remote = null;
       if (state.gdd === g && state.view === 'design' && state.pid === pid) renderMain();
       return;
     }
@@ -1684,7 +1688,124 @@ function flushGdd() {
   });
 }
 
+// ---- per-section undo/redo
+// The browser keeps one undo history for the whole page, and loses it when a
+// text box is re-created (switching sections re-renders). So each section
+// keeps its own history of snapshots, grouped into typing bursts.
+function gddHist(sid) {
+  const g = state.gdd;
+  let hist = g.history.get(sid);
+  if (!hist) g.history.set(sid, (hist = { undo: [], redo: [], last: 0, kind: '' }));
+  return hist;
+}
+const gddSnap = (ta) => ({ value: ta.value, start: ta.selectionStart, end: ta.selectionEnd });
+
+// Call before changing the text. Starts a new undo step unless this edit
+// continues the current burst of typing (same kind, under a second apart).
+function gddRecord(ta, kind) {
+  const sid = ta.dataset.sid;
+  if (!sid) return;
+  const hist = gddHist(sid);
+  const now = Date.now();
+  if (kind === 'force' || kind !== hist.kind || now - hist.last > 1000) {
+    const top = hist.undo[hist.undo.length - 1];
+    if (!top || top.value !== ta.value) hist.undo.push(gddSnap(ta));
+    if (hist.undo.length > 300) hist.undo.shift();
+    hist.redo.length = 0;
+  }
+  hist.last = kind === 'force' ? 0 : now;
+  hist.kind = kind === 'force' ? '' : kind;
+}
+
+function gddUndoRedo(ta, redo) {
+  const hist = gddHist(ta.dataset.sid);
+  const from = redo ? hist.redo : hist.undo;
+  const to = redo ? hist.undo : hist.redo;
+  let s = from.pop();
+  while (s && s.value === ta.value) s = from.pop(); // skip no-op steps
+  if (!s) return;
+  to.push(gddSnap(ta));
+  ta.value = s.value;
+  ta.setSelectionRange(s.start, s.end);
+  hist.last = 0;
+  hist.kind = '';
+  const sec = state.gdd.doc.sections.find((x) => x.id === ta.dataset.sid);
+  if (sec) sec.body = ta.value;
+  gddChanged();
+}
+
+// Indent (dir 1) or outdent (dir -1) every line touched by the selection.
+function gddIndent(ta, dir) {
+  gddRecord(ta, 'force');
+  const v = ta.value;
+  const s = ta.selectionStart;
+  const e = ta.selectionEnd;
+  const ls = v.lastIndexOf('\n', s - 1) + 1;
+  let le = v.indexOf('\n', e > s && v[e - 1] === '\n' ? e - 1 : e);
+  if (le < 0) le = v.length;
+  let first = 0;
+  let total = 0;
+  const lines = v.slice(ls, le).split('\n').map((line, i) => {
+    const n = dir > 0 ? -2 : line.startsWith('  ') ? 2 : /^[ \t]/.test(line) ? 1 : 0;
+    if (i === 0) first = -n;
+    total -= n;
+    return dir > 0 ? '  ' + line : line.slice(n);
+  });
+  ta.value = v.slice(0, ls) + lines.join('\n') + v.slice(le);
+  ta.setSelectionRange(Math.max(ls, s + first), Math.max(ls, e + (s === e ? first : total)));
+  ta.dispatchEvent(new Event('input'));
+}
+
+// ---- reload when another PC saves the doc (shared folder)
+async function gddCheckRemote() {
+  const g = state.gdd;
+  if (!g || !g.doc || g.loading || g.saving || state.view !== 'design' || state.page !== 'project' || g.pid !== state.pid) return;
+  if (document.visibilityState !== 'visible') return;
+  const r = await api.gdd.check(g.pid).catch(() => null);
+  if (!r || !r.changed || state.gdd !== g || g.saving) return;
+  const typing = $('.gdd-main') && $('.gdd-main').contains(document.activeElement);
+  if (!g.dirty && !typing) return gddReload('The design doc was updated from another PC.');
+  if (r.hash === g.dismissedHash) return;
+  g.remote = { hash: r.hash };
+  gddDrawRemoteBanner();
+}
+
+async function gddReload(message) {
+  const g = state.gdd;
+  const doc = await guard(() => api.gdd.get(g.pid));
+  if (!doc || state.gdd !== g) return;
+  clearTimeout(g.timer);
+  g.doc = doc;
+  g.dirty = false;
+  g.savedAt = doc.updatedAt;
+  g.history.clear();
+  g.remote = null;
+  g.sel = doc.sections.some((s) => s.id === g.sel) ? g.sel : (doc.sections[0] || {}).id || null;
+  if (state.view === 'design' && state.pid === g.pid) renderMain();
+  if (message) toast(message);
+}
+
+// Shown in place (no re-render) so the cursor stays where the user is typing.
+function gddDrawRemoteBanner() {
+  const box = $('#gdd-remote');
+  if (box) box.replaceChildren(...[gddRemoteBanner()].filter(Boolean));
+}
+function gddRemoteBanner() {
+  const g = state.gdd;
+  if (!g || !g.remote) return null;
+  return h('div', { class: 'gdd-remote', role: 'status' },
+    h('span', { style: 'flex:1' }, g.dirty
+      ? 'A newer version of this doc was saved on another PC. Load it to see their changes (your unsaved edits here are discarded), or keep editing: when you save, your version is kept as a copy.'
+      : 'A newer version of this doc was saved on another PC.'),
+    h('button', { class: 'btn small primary', onclick: () => gddReload('Loaded the newer version.') }, 'Load newer version'),
+    h('button', { class: 'btn small', onclick: () => { g.dismissedHash = g.remote.hash; g.remote = null; gddDrawRemoteBanner(); } }, 'Keep editing'));
+}
+
+setInterval(gddCheckRemote, 15e3);
+window.addEventListener('focus', () => setTimeout(gddCheckRemote, 300));
+
 function insertAtCursor(ta, text) {
+  gddRecord(ta, 'force');
   const start = ta.selectionStart;
   const end = ta.selectionEnd;
   const before = ta.value.slice(0, start);
@@ -1774,21 +1895,38 @@ function viewDesign() {
 
   let editor;
   if (g.mode === 'preview') {
+    // The document title is already shown in the title field above.
     editor = h('div', { class: 'gdd-preview md' },
-      h('h1', null, doc.title || 'Game Design Document'),
       doc.sections.map((s) => h('section', { 'data-preview-sid': s.id },
         h('h2', { title: 'Click to edit', style: 'cursor:pointer', onclick: () => { g.sel = s.id; g.mode = 'edit'; renderMain(); } }, s.title || 'Untitled section'),
         renderMarkdown(s.body))));
   } else if (!sec) {
     editor = h('div', { class: 'empty' }, h('button', { class: 'btn primary', onclick: addSection }, 'Add a section'));
   } else {
-    const body = h('textarea', { class: 'gdd-body', spellcheck: 'true', value: sec.body, placeholder: 'Write in plain text or Markdown: **bold**, *italic*, # headings, - lists, - [ ] checklists, | tables |', oninput: (e) => { sec.body = e.target.value; gddChanged(); },
-      onkeydown: (e) => {
-        if (e.key === 'Tab') { // indent instead of leaving the box
+    const body = h('textarea', {
+      class: 'gdd-body', spellcheck: 'true', 'data-sid': sec.id, value: sec.body,
+      'aria-label': `Text of section ${sec.title || 'Untitled section'}`,
+      placeholder: 'Write in plain text or Markdown: **bold**, *italic*, # headings, - lists, - [ ] checklists, | tables |\n\nCtrl+] / Ctrl+[ indent and outdent lines. Ctrl+Z / Ctrl+Y undo and redo.',
+      oninput: (e) => { sec.body = e.target.value; gddChanged(); },
+      onbeforeinput: (e) => {
+        // Undo/Redo from the right-click menu.
+        if (e.inputType === 'historyUndo' || e.inputType === 'historyRedo') {
           e.preventDefault();
-          insertAtCursorInline(e.target, '  ');
+          return gddUndoRedo(e.target, e.inputType === 'historyRedo');
         }
-      } });
+        const kind = /^delete/.test(e.inputType) ? 'delete' : /Paste|Drop|Cut|insertParagraph|insertLineBreak|Replacement/.test(e.inputType) ? 'force' : 'insert';
+        gddRecord(e.target, kind);
+      },
+      // Tab is left alone so keyboard users can move on to the next control.
+      onkeydown: (e) => {
+        if (!e.ctrlKey || e.altKey) return;
+        const k = e.key.toLowerCase();
+        if (k === 'z' && !e.shiftKey) { e.preventDefault(); gddUndoRedo(e.target, false); }
+        else if (k === 'y' || (k === 'z' && e.shiftKey)) { e.preventDefault(); gddUndoRedo(e.target, true); }
+        else if (e.key === ']' || e.code === 'BracketRight') { e.preventDefault(); gddIndent(e.target, 1); }
+        else if (e.key === '[' || e.code === 'BracketLeft') { e.preventDefault(); gddIndent(e.target, -1); }
+      },
+    });
     editor = h('div', { class: 'gdd-edit' },
       h('div', { class: 'row', style: 'gap:6px;margin-bottom:8px' },
         h('input', { type: 'text', id: 'gdd-sec-title', class: 'gdd-sec-title-input', value: sec.title, placeholder: 'Section title', oninput: (e) => {
@@ -1821,6 +1959,7 @@ function viewDesign() {
           if (!(await confirmBox('Delete section', `Delete the section "${sec.title || 'Untitled section'}" and its text?`, 'Delete'))) return;
           const i = doc.sections.indexOf(sec);
           doc.sections.splice(i, 1);
+          g.history.delete(sec.id);
           g.sel = (doc.sections[i] || doc.sections[i - 1] || {}).id || null;
           restructure();
         } }, 'Delete section')),
@@ -1830,15 +1969,10 @@ function viewDesign() {
   return h('div', { class: 'gdd' },
     outline,
     h('div', { class: 'gdd-main' },
-      titleInput, toolbar, editor,
+      titleInput, toolbar,
+      h('div', { id: 'gdd-remote' }, gddRemoteBanner()),
+      editor,
       h('div', { class: 'muted gdd-status', id: 'gdd-status' }, gddStatusText())));
-}
-
-function insertAtCursorInline(ta, text) {
-  const s = ta.selectionStart;
-  ta.value = ta.value.slice(0, s) + text + ta.value.slice(ta.selectionEnd);
-  ta.setSelectionRange(s + text.length, s + text.length);
-  ta.dispatchEvent(new Event('input'));
 }
 
 // Minimal, safe Markdown -> DOM (no innerHTML). Headings, lists, checklists,

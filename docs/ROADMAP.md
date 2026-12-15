@@ -66,12 +66,9 @@ Tell users when a newer version is on GitHub, and make updating one click.
   - Tell users that double-click opens the file.
   - Add a keyboard shortcut list (Ctrl+F, F5, Ctrl+A, Esc), for example a
     "?" button or a section in App settings.
-- **Design doc editor:**
-  - Tab inserts spaces, which traps keyboard focus. Let Esc then Tab leave
-    the box, or use Ctrl+] / Ctrl+[ for indenting.
-  - Switching sections rebuilds the textarea and loses its undo history.
-  - The preview shows the document title twice (the title field plus the
-    preview's own heading).
+- ~~**Design doc editor:**~~ done in 0.4.0. Tab moves focus normally and
+  Ctrl+] / Ctrl+[ indent. Each section keeps its own undo/redo history
+  across section switches. The preview no longer repeats the title.
 - **Notices:**
   - "Saved C:\…\file.md" disappears after 2.5 s with no way to open it. Add
     "Show in folder" to save notices and keep them longer.
@@ -102,6 +99,8 @@ Tell users when a newer version is on GitHub, and make updating one click.
   time.
 - Conflict copies (`*.conflict-<PC>-<time>.json`) are only announced in a
   notice. Add a way to list them and compare or restore one.
-- The design doc doesn't refresh when another PC saves it. The clash is only
-  caught when you save. Poll and offer "Reload the newer version".
+- ~~The design doc doesn't refresh when another PC saves it.~~ Done in 0.4.0.
+  While the Design Doc tab is open, the app checks every 15 s and when its
+  window regains focus. With no unsaved edits it reloads; otherwise a banner
+  offers "Load newer version" or "Keep editing".
 - An unreachable network share can take up to 5 s to time out per check.

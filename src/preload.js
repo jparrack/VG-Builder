@@ -25,6 +25,7 @@ contextBridge.exposeInMainWorld('vg', {
   gdd: {
     get: (id) => call('gdd:get', id),
     save: (id, doc) => call('gdd:save', id, doc),
+    check: (id) => call('gdd:check', id),
   },
   external: {
     upsert: (id, item) => call('external:upsert', id, item),

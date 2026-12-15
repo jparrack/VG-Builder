@@ -10,7 +10,9 @@ A Windows desktop app that tracks the **assets** and the **tools** used in your 
   - Sections can be added, renamed, reordered and deleted.
   - Write in plain text or Markdown and switch to a rendered preview.
   - The "Insert" menu adds the project's tools list, third-party assets, checklists or tables.
+  - Keyboard: Ctrl+] / Ctrl+[ indent and outdent lines, and Ctrl+Z / Ctrl+Y undo and redo per section. Tab moves to the next control.
   - Saves automatically to `.vgbuilder/gdd.json`. Copy it, or export it as a `.md` file.
+  - With a shared folder, it picks up another PC's save while it's open. If you have unsaved edits, it asks first.
 - **Asset browser**: grid and list views, image thumbnails, audio and video previews, search, and filters (type, status, source, tag, issues). Ctrl/Shift-click selects several items for batch edits.
 - **Asset metadata**:
   - status (WIP, review, approved, final, placeholder, deprecated) and tags

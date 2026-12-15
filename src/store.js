@@ -734,6 +734,15 @@ class Store extends EventEmitter {
     return text == null ? null : cleanGdd(parseJson(text, 'gdd.json'), false);
   }
 
+  // Has the design doc changed (e.g. saved on another PC) since this PC last
+  // loaded or saved it? Read-only: the editor decides whether to reload.
+  async checkGdd(id) {
+    if (!this.gddBase.has(id)) return { changed: false, hash: null };
+    const text = await this.enqueue(id + ':gdd', () => this.readDoc(id, 'gdd'));
+    const hash = text == null ? null : sha1(text);
+    return { changed: hash !== this.gddBase.get(id), hash };
+  }
+
   // Returns the saved doc. In shared mode, if someone else saved the doc since
   // this PC loaded it, ours is kept as a conflict copy and the shared version
   // is returned with `conflict` set, so the editor can show it.

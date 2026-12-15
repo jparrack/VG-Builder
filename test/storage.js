@@ -102,6 +102,19 @@ const backup = require('../src/backup');
   const again = await pcA.saveGdd(id, { ...saved, sections: [{ id: 's1', title: 'Pitch', body: 'A after reload' }] });
   assert.ok(!again.conflict, 'saving after taking the shared version works');
 
+  // --- Design doc: the editor can see another PC's save before saving itself.
+  assert.equal((await pcA.checkGdd(id)).changed, false, 'own save is not a change');
+  const docB2 = await pcB.getGdd(id);
+  assert.equal(docB2.sections[0].body, 'A after reload');
+  assert.equal((await pcB.checkGdd(id)).changed, false, 'just loaded: unchanged');
+  await pcA.saveGdd(id, { ...again, sections: [{ id: 's1', title: 'Pitch', body: 'A edit 2' }] });
+  const seen = await pcB.checkGdd(id);
+  assert.equal(seen.changed, true, 'B sees A\'s newer save');
+  assert.equal((await pcB.checkGdd(id)).changed, true, 'checking does not mark it as loaded');
+  await pcB.getGdd(id); // "Load newer version"
+  assert.equal((await pcB.checkGdd(id)).changed, false, 'after reloading: unchanged');
+  await pcA.saveGdd(id, { ...(await pcA.getGdd(id)), sections: [{ id: 's1', title: 'Pitch', body: 'A after reload' }] });
+
   // --- Back to local: the project folder has the latest data.
   await pcA.setStorage({ mode: 'local' });
   const local = JSON.parse(fs.readFileSync(path.join(projA, '.vgbuilder', 'project.json'), 'utf8'));
