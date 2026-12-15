@@ -810,7 +810,7 @@ function viewOverview() {
     Object.assign(state.filters, { q: '', cat: '', status: '', origin: '', tag: '', only: '' }, filters);
     render();
   };
-  const card = (num, lbl, onclick) => h('div', { class: 'card', style: onclick ? 'cursor:pointer' : '', onclick }, h('div', { class: 'num' }, num), h('div', { class: 'lbl' }, lbl));
+  const card = (num, lbl, onclick, alert) => h('div', { class: 'card' + (alert ? ' alert' : ''), style: onclick ? 'cursor:pointer' : '', onclick }, h('div', { class: 'num' }, num), h('div', { class: 'lbl' }, lbl));
 
   const byCat = {};
   for (const f of files) byCat[f.category] = (byCat[f.category] || 0) + 1;
@@ -823,15 +823,16 @@ function viewOverview() {
   const stMax = Math.max(1, ...Object.values(byStatus));
   const toolIssues = state.meta.tools.filter((t) => !t.license);
   const missingEngines = state.meta.tools.filter((t) => t.category === 'Engine' && installStatus(t) && !installStatus(t).ok);
+  const issueCount = issues.length + toolIssues.length + missingEngines.length;
 
   return [
     state.meta.description ? h('p', { class: 'muted', style: 'margin-top:0' }, state.meta.description) : null,
-    h('div', { class: 'cards' },
-      card(files.length.toLocaleString(), `Files · ${fmtSize(totalSize)}`, () => goAssets({})),
+    h('div', { class: 'cards stats' },
+      card(files.length.toLocaleString(), `Files, ${fmtSize(totalSize)}`, () => goAssets({})),
       card(tracked.length.toLocaleString(), 'Assets with metadata', () => goAssets({ only: 'tracked' })),
       card(third.length.toLocaleString(), 'Third-party assets', () => goAssets({ origin: 'thirdparty' })),
       card(state.meta.tools.length, 'Tools tracked', () => { state.view = 'tools'; render(); }),
-      card(issues.length + toolIssues.length + missingEngines.length, 'Issues to resolve', () => goAssets({ only: 'issues' }))),
+      card(issueCount, 'Issues to resolve', () => goAssets({ only: 'issues' }), issueCount > 0)),
     h('div', { class: 'two-col' },
       h('div', null,
         h('div', { class: 'panel' }, h('h3', null, 'Files by type'),
@@ -904,7 +905,8 @@ function thumbFor(item, big) {
   return badge(cat, item);
 }
 function badge(cat, item) {
-  return h('div', { class: 'type-badge', style: `background:${cat.color}22;color:${cat.color}` }, item.ext ? item.ext.slice(1).toUpperCase().slice(0, 6) : cat.badge);
+  // Mixed toward the theme's own colours so the label reads in light and dark.
+  return h('div', { class: 'type-badge', style: `background:color-mix(in srgb, ${cat.color} 20%, var(--panel));color:color-mix(in srgb, ${cat.color} 72%, var(--text))` }, item.ext ? item.ext.slice(1).toUpperCase().slice(0, 6) : cat.badge);
 }
 
 function onItemClick(e, items, item) {
