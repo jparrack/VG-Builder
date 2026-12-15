@@ -95,10 +95,16 @@ const fmtDate = (t) => (t ? new Date(t).toLocaleString() : '');
 const assetUrl = (rel) => `vgasset://p/${encodeURIComponent(state.pid)}/${rel.split('/').map(encodeURIComponent).join('/')}`;
 const projectColor = (id) => `hsl(${[...id].reduce((a, c) => a + c.charCodeAt(0), 0) % 360} 60% 55%)`;
 
-function toast(msg, isError, ms) {
-  const t = h('div', { class: 'toast' + (isError ? ' error' : '') }, msg);
+// action: optional { label, onClick } shown as a button in the notice.
+function toast(msg, isError, ms, action) {
+  const t = h('div', { class: 'toast' + (isError ? ' error' : '') }, h('span', null, msg),
+    action ? h('button', { class: 'linklike toast-action', onclick: () => { t.remove(); action.onClick(); } }, action.label) : null);
   $('#toasts').append(t);
-  setTimeout(() => t.remove(), ms || (isError ? 6000 : 2500));
+  setTimeout(() => t.remove(), ms || (action ? 8000 : isError ? 6000 : 2500));
+}
+// "Saved C:\…\file.md" with a way to find the file.
+function savedToast(p) {
+  toast(`Saved ${p.split(/[\\/]/).pop()}`, false, 8000, { label: 'Show in folder', onClick: () => guard(() => api.shell.revealSaved(p)) });
 }
 async function guard(fn) {
   try {
@@ -1024,6 +1030,39 @@ function currentIssues() {
   return { issues, toolIssues, missingEngines, count: issues.length + toolIssues.length + missingEngines.length };
 }
 
+// ---- the project's engine: installed? open the project in it
+// state.engine = { pid, sig, info }. Re-checked when the installed list changes.
+function engineBanner() {
+  if (!state.pid || !state.scan) return null;
+  const sig = `${(state.installed && state.installed.at) || ''}:${(state.installed && state.installed.items.length) || 0}`;
+  const e = state.engine;
+  if (!e || e.pid !== state.pid || e.sig !== sig) {
+    const pid = state.pid;
+    state.engine = { pid, sig, info: e && e.pid === pid ? e.info : null };
+    api.projects.engine(pid).then((info) => {
+      if (!state.engine || state.engine.pid !== pid) return;
+      state.engine.info = info;
+      if (state.view === 'overview' && state.page === 'project' && state.pid === pid) renderMain();
+    }).catch(() => {});
+  }
+  const i = state.engine.info;
+  if (!i) return null;
+  const v = i.version ? ` ${i.version}` : '';
+  const short = i.name.replace(/ Engine$/, '');
+  if (i.installed) {
+    return h('div', { class: 'engine-banner' },
+      h('span', { style: 'flex:1' }, `This project uses ${i.name}${v}`, i.installedVersion && i.installedVersion !== i.version ? ` (installed: ${i.installedVersion})` : '', '.'),
+      i.canLaunch
+        ? h('button', { class: 'btn primary', onclick: async () => {
+          if (await guard(() => api.projects.launchEngine(state.pid))) toast(`Opening ${state.meta.name} in ${short}…`);
+        } }, `Open in ${short}${i.installedVersion ? ' ' + i.installedVersion : ''}`)
+        : h('span', { class: 'muted' }, `VG Builder can't find the ${short} program to open it with.`));
+  }
+  return h('div', { class: 'engine-banner warn' },
+    h('span', { style: 'flex:1' }, `This project uses ${i.name}${v}, which isn't installed on this PC.`, i.otherVersions.length ? ` Installed: ${i.otherVersions.join(', ')}.` : ''),
+    h('button', { class: 'btn', onclick: () => { state.page = 'installed'; render(); } }, 'Installed engines & tools'));
+}
+
 function viewOverview() {
   const items = buildItems();
   const files = items.filter((i) => i.kind === 'file');
@@ -1060,6 +1099,7 @@ function viewOverview() {
   };
 
   return [
+    engineBanner(),
     state.meta.description ? h('p', { class: 'muted', style: 'margin-top:0' }, state.meta.description) : null,
     h('div', { class: 'cards stats' },
       card(files.length.toLocaleString(), `Files, ${fmtSize(totalSize)}`, () => goAssets({})),
@@ -1117,13 +1157,22 @@ function assetToolbar() {
       s.setSelectionRange(s.value.length, s.value.length);
     }, 150);
   } });
+  // Active filters are outlined, and one button clears them all.
+  const on = (v) => (v ? 'filter-on' : null);
+  const active = [f.q.trim(), f.cat, f.status, f.origin, f.tag, f.only].filter(Boolean).length;
+  if (f.q.trim()) search.classList.add('filter-on');
   return h('div', { class: 'topbar toolbar' },
     search,
-    select({ '': 'All types', ...Object.fromEntries(Object.entries(CATEGORIES).map(([k, v]) => [k, v.label])) }, f.cat, { onchange: set('cat') }),
-    select({ '': 'Any status', '-': 'No status', ...Object.fromEntries(Object.entries(STATUSES).filter(([k]) => k).map(([k, v]) => [k, v.label])) }, f.status, { onchange: set('status') }),
-    select({ '': 'Any origin', thirdparty: 'All third-party', '-': 'Unspecified', ...Object.fromEntries(Object.entries(ORIGINS).filter(([k]) => k)) }, f.origin, { onchange: set('origin') }),
-    select({ '': 'Any tag', ...Object.fromEntries(allTags().map((t) => [t, '#' + t])) }, f.tag, { onchange: set('tag') }),
-    select({ '': 'All items', tracked: 'With metadata', external: 'External only', missing: 'Missing files', issues: 'Has issues' }, f.only, { onchange: set('only') }),
+    select({ '': 'All types', ...Object.fromEntries(Object.entries(CATEGORIES).map(([k, v]) => [k, v.label])) }, f.cat, { onchange: set('cat'), class: on(f.cat) }),
+    select({ '': 'Any status', '-': 'No status', ...Object.fromEntries(Object.entries(STATUSES).filter(([k]) => k).map(([k, v]) => [k, v.label])) }, f.status, { onchange: set('status'), class: on(f.status) }),
+    select({ '': 'Any origin', thirdparty: 'All third-party', '-': 'Unspecified', ...Object.fromEntries(Object.entries(ORIGINS).filter(([k]) => k)) }, f.origin, { onchange: set('origin'), class: on(f.origin) }),
+    select({ '': 'Any tag', ...Object.fromEntries(allTags().map((t) => [t, '#' + t])) }, f.tag, { onchange: set('tag'), class: on(f.tag) }),
+    select({ '': 'All items', tracked: 'With metadata', external: 'External only', missing: 'Missing files', issues: 'Has issues' }, f.only, { onchange: set('only'), class: on(f.only) }),
+    active ? h('button', { class: 'btn', title: 'Show all assets again', onclick: () => {
+      Object.assign(f, { q: '', cat: '', status: '', origin: '', tag: '', only: '' });
+      state.limit = PAGE;
+      renderMain();
+    } }, `Clear filters (${active})`) : null,
     h('div', { class: 'spacer' }),
     h('label', { class: 'row', style: 'flex:none;gap:6px' }, h('span', { class: 'muted' }, 'Sort'),
       select(ASSET_SORTS, state.assetSort, { 'aria-label': 'Sort assets', onchange: (e) => {
@@ -1131,7 +1180,8 @@ function assetToolbar() {
         setUiPref('assetSort', state.assetSort);
         renderMain();
       } })),
-    h('button', { class: 'btn', title: 'Toggle grid / list', onclick: () => { state.layout = state.layout === 'grid' ? 'list' : 'grid'; renderMain(); } }, state.layout === 'grid' ? 'List view' : 'Grid view'),
+    h('div', { class: 'segmented', role: 'group', 'aria-label': 'Layout' }, [['grid', 'Grid'], ['list', 'List']].map(([v, label]) =>
+      h('button', { type: 'button', 'aria-pressed': String(state.layout === v), onclick: () => { if (state.layout !== v) { state.layout = v; renderMain(); } } }, label))),
     h('button', { class: 'btn primary', onclick: () => externalDialog() }, '+ External asset'));
 }
 
@@ -1192,6 +1242,14 @@ function select1(key) {
   render();
 }
 
+// Status as a word as well as a colour, so it reads without colour vision.
+const STATUS_SHORT = { wip: 'WIP', review: 'Review', approved: 'Approved', final: 'Final', placeholder: 'Placeholder', deprecated: 'Deprecated' };
+function statusTag(m) {
+  if (!m.status) return null;
+  const st = STATUSES[m.status] || STATUSES[''];
+  return h('span', { class: 'status-tag', title: st.label }, h('span', { class: 'status-dot', style: `background:${st.color}` }), STATUS_SHORT[m.status] || st.label);
+}
+
 function viewAssets() {
   const items = filteredItems();
   const hiddenNonArt = nonArtHidden() ? buildItems().filter((it) => NON_ART.has(it.category)).length : 0;
@@ -1225,7 +1283,7 @@ function viewAssets() {
         h('div', { class: 'thumb' }, thumbFor(it)),
         h('div', { class: 'flags' }, flags(it)),
         h('div', { class: 'label' }, h('div', { class: 'name' }, it.name),
-          h('div', { class: 'meta' }, statusDot(m), h('span', null, it.kind === 'file' ? fmtSize(it.size) : (CATEGORIES[it.category] || CATEGORIES.other).label), (m.tags || []).length ? h('span', { class: 'ellipsis' }, (m.tags || []).map((t) => '#' + t).join(' ')) : null)));
+          h('div', { class: 'meta' }, statusTag(m), h('span', { class: 'nowrap' }, it.kind === 'file' ? fmtSize(it.size) : (CATEGORIES[it.category] || CATEGORIES.other).short), (m.tags || []).length ? h('span', { class: 'ellipsis' }, (m.tags || []).map((t) => '#' + t).join(' ')) : null)));
     }));
   } else {
     body = h('table', { class: 'list' },
@@ -1359,8 +1417,9 @@ function batchDetail(items) {
     field('Remove tag', select({ '': '—', ...Object.fromEntries(allTags().map((t) => [t, '#' + t])) }, '', { onchange: (e) => e.target.value && save({ removeTags: [e.target.value] }) })),
     h('div', { class: 'section-h' }, 'Origin & license'),
     field('Set origin', select({ '__': '— leave unchanged —', ...ORIGINS }, '__', { onchange: (e) => e.target.value !== '__' && save({ origin: e.target.value }) })),
-    field('Set author', h('input', { type: 'text', placeholder: 'Applies on Enter', onkeydown: (e) => e.key === 'Enter' && save({ author: e.target.value }) })),
-    field('Set license', h('input', { type: 'text', list: 'dl-lic', placeholder: 'Applies on Enter', onkeydown: (e) => e.key === 'Enter' && save({ license: e.target.value }) })),
+    // Applied when the value changes: on Enter or on leaving the field.
+    field('Set author', h('input', { type: 'text', placeholder: 'Type a name, then press Enter or Tab', onchange: (e) => e.target.value.trim() && save({ author: e.target.value.trim() }) })),
+    field('Set license', h('input', { type: 'text', list: 'dl-lic', placeholder: 'Type a license, then press Enter or Tab', onchange: (e) => e.target.value.trim() && save({ license: e.target.value.trim() }) })),
     datalist('dl-lic', LICENSE_SUGGESTIONS),
     h('div', { class: 'section-h' }, 'Add "made with" tool'),
     state.meta.tools.length
@@ -1599,7 +1658,7 @@ function viewCredits() {
   const slug = state.meta.name.replace(/[^\w-]+/g, '_');
   const save = async (name, content) => {
     const p = await guard(() => api.saveFile(name, content));
-    if (p) toast(`Saved ${p}`);
+    if (p) savedToast(p);
   };
   return [
     h('div', { class: 'row', style: 'margin-bottom:12px;flex-wrap:wrap' },
@@ -1659,10 +1718,10 @@ async function removeProject(id) {
   render();
 }
 
-async function addProjectDialog() {
-  let root = '';
-  const rootLabel = h('div', { class: 'mono ellipsis muted' }, 'No folder chosen');
-  const name = h('input', { type: 'text', placeholder: 'Project name' });
+async function addProjectDialog(preset) {
+  let root = typeof preset === 'string' ? preset : '';
+  const rootLabel = h('div', { class: 'mono ellipsis muted' }, root || 'No folder chosen');
+  const name = h('input', { type: 'text', placeholder: 'Project name', value: root ? root.split(/[\\/]/).filter(Boolean).pop() : '' });
   const engine = select(ENGINES, '');
   const desc = h('textarea', { placeholder: 'Optional' });
   const shared = state.storage && state.storage.storage.mode === 'shared' ? (await guard(() => api.storage.sharedProjects())) || [] : [];
@@ -2042,7 +2101,7 @@ function viewDesign() {
     h('button', { class: 'btn small', onclick: async () => {
       flushGdd();
       const p = await guard(() => api.saveFile(`${slug}_GDD.md`, gddMarkdown(doc)));
-      if (p) toast(`Saved ${p}`);
+      if (p) savedToast(p);
     } }, 'Export .md'));
 
   let editor;
@@ -2228,6 +2287,43 @@ function inlineMd(text) {
 
 // Save the design doc if the window is closing mid-edit.
 window.addEventListener('beforeunload', flushGdd);
+
+// ---- drop a folder on the window to add it as a project
+let dragDepth = 0;
+const draggingFiles = (e) => [...((e.dataTransfer && e.dataTransfer.types) || [])].includes('Files');
+const endDrag = () => { dragDepth = 0; document.body.classList.remove('dropping'); };
+document.addEventListener('dragenter', (e) => {
+  if (!draggingFiles(e) || $('.modal-backdrop')) return;
+  dragDepth++;
+  document.body.classList.add('dropping');
+});
+document.addEventListener('dragleave', (e) => {
+  if (!draggingFiles(e)) return;
+  dragDepth = Math.max(0, dragDepth - 1);
+  if (!dragDepth) endDrag();
+});
+document.addEventListener('dragover', (e) => {
+  if (!draggingFiles(e)) return;
+  e.preventDefault(); // allow dropping (and never let the window navigate to the file)
+  e.dataTransfer.dropEffect = $('.modal-backdrop') ? 'none' : 'copy';
+});
+document.addEventListener('drop', async (e) => {
+  if (!draggingFiles(e)) return;
+  e.preventDefault();
+  endDrag();
+  if ($('.modal-backdrop')) return;
+  const file = e.dataTransfer.files[0];
+  const p = file && api.pathForFile(file);
+  if (!p) return;
+  if (!(await api.isDir(p).catch(() => false))) return toast('Drop a folder to add it as a project, not a file.', true);
+  const norm = (x) => x.replace(/[\\/]+$/, '').toLowerCase();
+  const existing = state.projects.find((x) => norm(x.root) === norm(p));
+  if (existing) {
+    toast(`${existing.name} is already a project.`);
+    return openProject(existing.id);
+  }
+  addProjectDialog(p);
+});
 
 // ----------------------------------------------------------------------- boot
 document.addEventListener('keydown', (e) => {

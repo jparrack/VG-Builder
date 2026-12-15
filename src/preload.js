@@ -1,5 +1,5 @@
 'use strict';
-const { contextBridge, ipcRenderer } = require('electron');
+const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
 async function call(channel, ...args) {
   const r = await ipcRenderer.invoke(channel, ...args);
@@ -15,6 +15,8 @@ contextBridge.exposeInMainWorld('vg', {
     update: (id, patch) => call('projects:update', id, patch),
     remove: (id) => call('projects:remove', id),
     root: (id) => call('projects:root', id),
+    engine: (id) => call('projects:engine', id),
+    launchEngine: (id) => call('projects:launchEngine', id),
   },
   assets: {
     scan: (id) => call('assets:scan', id),
@@ -41,6 +43,7 @@ contextBridge.exposeInMainWorld('vg', {
     open: (id, rel) => call('shell:open', id, rel),
     reveal: (id, rel) => call('shell:reveal', id, rel),
     url: (url) => call('shell:url', url),
+    revealSaved: (p) => call('shell:revealSaved', p),
   },
   installed: {
     get: () => call('installed:get'),
@@ -83,5 +86,8 @@ contextBridge.exposeInMainWorld('vg', {
   pickFolder: () => call('dialog:folder'),
   saveFile: (name, content) => call('export:save', name, content),
   copy: (text) => call('clipboard:write', text),
+  // Path of a file or folder dropped on the window (Electron no longer exposes File.path).
+  pathForFile: (file) => webUtils.getPathForFile(file),
+  isDir: (p) => call('path:isDir', p),
   onProjectChanged: (cb) => ipcRenderer.on('project-changed', (_e, id) => cb(id)),
 });

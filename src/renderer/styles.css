@@ -369,3 +369,30 @@ table.list td.nowrap { white-space: nowrap; }
 .shortcuts dt { white-space: nowrap; color: var(--muted); }
 .shortcuts dd { margin: 0; }
 kbd { font: 600 12px var(--font); padding: 1px 6px; border: 1px solid var(--line); border-bottom-width: 2px; border-radius: var(--r-s); background: var(--panel-2); color: var(--text); }
+
+/* active filters are outlined so a filtered list never looks emptied */
+.toolbar .filter-on { border-color: var(--accent-line); box-shadow: inset 0 0 0 1px var(--accent-line); }
+
+/* status as text + colour on asset tiles */
+.status-tag { display: inline-flex; align-items: center; gap: 4px; color: var(--text); flex: none; }
+
+/* notice with an action ("Show in folder") */
+.toast { display: flex; align-items: center; gap: 12px; }
+.toast-action { flex: none; }
+
+/* the project's engine, at the top of the Overview */
+.engine-banner { display: flex; align-items: center; gap: 12px; margin: 0 0 14px; padding: 10px 14px; border: 1px solid var(--line); border-radius: var(--r-m); background: var(--panel); }
+.engine-banner.warn { border-color: var(--warn-line); }
+
+/* drop a folder anywhere on the window */
+body.dropping::after {
+  content: "Drop a game folder to add it as a project";
+  position: fixed; inset: 12px; z-index: 70; display: grid; place-items: center;
+  border: 2px dashed var(--accent-line); border-radius: var(--r-l);
+  background: color-mix(in srgb, var(--bg) 82%, transparent);
+  font: 600 20px var(--display); color: var(--text); pointer-events: none;
+}
+/* tile meta line: status, size and type stay whole; tags give way first */
+.tile .meta { overflow: hidden; }
+.tile .meta .nowrap, .tile .meta .status-tag { white-space: nowrap; flex: none; }
+.tile .meta .ellipsis { min-width: 0; }

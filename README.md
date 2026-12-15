@@ -37,6 +37,11 @@ A Windows desktop app that tracks the **assets** and the **tools** used in your 
   Anything in a custom location can be added by hand: **Add manually** takes a program (.exe) or a folder and recognises Godot, Unreal, Unity, Blender and other known tools with their versions. A folder holding several versions adds them all. **Extra folders to search** makes every scan also look in your own folders (for example `D:\Engines\Godot`), so new versions put there are found automatically.
 
   Each tool in a project's Tools tab shows whether that exact version is installed on this PC, and the Overview flags a project engine version the PC doesn't have.
+- **Engine check**: the Overview shows which engine and version the project uses (from its `.uproject`, `project.godot` or `ProjectVersion.txt`), whether that version is installed, and an **Open in …** button that opens the project in it.
+- **Drag and drop**: drop a game folder onto the window to add it as a project. A folder that is already a project just opens.
+- **Filters**: active filters are outlined, and **Clear filters** shows everything again. Batch **Set author / Set license** apply on Enter or when you leave the field.
+- **Status in words**: asset tiles show the status as a word (WIP, Approved…) as well as a colour. Grid / List is a two-way switch.
+- **Saved files**: notices for exported credits, CSV and design docs have **Show in folder**.
 - **Sidebar issue counts**: each project shows how many issues it has to resolve, the same count as its Overview.
 - **Keyboard shortcuts**: press **?** (or the ? button at the bottom of the sidebar) for the list.
 - **Live updates**: the project folder is watched and rescanned when files change.

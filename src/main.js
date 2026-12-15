@@ -13,6 +13,60 @@ const { detectInstalled, inspectPath, sortItems, versionMatches, KNOWN_NAMES, KN
 // attribution without author), tools without a license, and project engines
 // that aren't installed on this PC. Only tracked files are checked on disk.
 const THIRD_PARTY = new Set(['purchased', 'free', 'licensed', 'commissioned', 'generated']);
+const savedFiles = new Set();
+
+// ------------------------------------------------- project engine check
+// The project's engine and version, read from its own files (.uproject,
+// project.godot, ProjectVersion.txt...), compared with what's installed, plus
+// how to open the project in it. The program to start always comes from the
+// installed list, never from the page.
+const ENGINE_PROJECT_FILE = { 'Unreal Engine': /^[^/]+\.uproject$/i, 'Godot Engine': /^project\.godot$/i, Unity: null, GameMaker: /^[^/]+\.yyp$/i, Defold: /^game\.project$/i };
+const firstExisting = (list) => list.find((p) => p && fs.existsSync(p)) || null;
+function findGodotExe(dir) {
+  try {
+    return fs.readdirSync(dir).filter((n) => /^godot.*\.exe$/i.test(n) && !/_console\.exe$/i.test(n)).map((n) => path.join(dir, n))[0] || null;
+  } catch { return null; }
+}
+async function projectEngine(id) {
+  const root = store.rootOf(id);
+  const scan = scanCache.get(id) || (await doScan(id));
+  const engines = (await detectTools(root, scan.files)).filter((t) => t.category === 'Engine');
+  const eng = engines.find((t) => ENGINE_PROJECT_FILE[t.name] !== undefined) || engines[0];
+  if (!eng) return null;
+  const re = ENGINE_PROJECT_FILE[eng.name];
+  const projFile = re ? scan.files.find((f) => re.test(f.rel)) : null;
+  const projPath = projFile ? path.join(root, projFile.rel) : null;
+  const same = installedView().items.filter((i) => i.name.toLowerCase() === eng.name.toLowerCase());
+  const match = eng.version ? same.find((i) => versionMatches(eng.version, i.version)) : same[0];
+  let launch = null;
+  if (match) {
+    const p = match.path || '';
+    if (eng.name === 'Unreal Engine') {
+      const exe = firstExisting([match.exe, p && path.join(p, 'Engine', 'Binaries', 'Win64', 'UnrealEditor.exe'), p && path.join(p, 'Engine', 'Binaries', 'Win64', 'UE4Editor.exe')]);
+      if (exe && projPath) launch = { exe, args: [projPath] };
+      else if (projPath) launch = { open: projPath };
+    } else if (eng.name === 'Unity') {
+      const exe = firstExisting([match.exe, p && path.join(p, 'Editor', 'Unity.exe'), p && path.join(p, 'Unity.exe')]);
+      if (exe) launch = { exe, args: ['-projectPath', root] };
+    } else if (eng.name === 'Godot Engine') {
+      const exe = firstExisting([match.exe]) || (p && findGodotExe(p));
+      if (exe) launch = { exe, args: ['--editor', '--path', root] };
+    } else if (projPath) launch = { open: projPath };
+  }
+  return {
+    launch,
+    info: {
+      name: eng.name,
+      version: eng.version || '',
+      from: eng.evidence || '',
+      installed: !!match,
+      installedVersion: match ? match.version || '' : '',
+      otherVersions: same.filter((i) => i !== match).map((i) => i.version).filter(Boolean),
+      canLaunch: !!launch,
+    },
+  };
+}
+
 function projectIssueCount(id, meta) {
   const root = store.rootOf(id);
   const bad = (a) => (THIRD_PARTY.has(a.origin) && !a.license) || (a.attribution && !a.author);
@@ -249,7 +303,36 @@ const handlers = {
     const r = await dialog.showSaveDialog(win, { defaultPath: defaultName, filters: [{ name: ext.toUpperCase(), extensions: [ext] }] });
     if (r.canceled || !r.filePath) return null;
     await fsp.writeFile(r.filePath, String(content), 'utf8');
+    savedFiles.add(r.filePath);
     return r.filePath;
+  },
+  // "Show in folder" on a save notice: only for files this app saved.
+  'shell:revealSaved': (p) => {
+    if (!savedFiles.has(p)) throw new Error('Unknown file.');
+    if (!fs.existsSync(p)) throw new Error('That file no longer exists.');
+    shell.showItemInFolder(p);
+  },
+  // Dropped items: is it a folder? (Files dropped on the window are not projects.)
+  'path:isDir': async (p) => {
+    const st = await fsp.stat(String(p)).catch(() => null);
+    return !!(st && st.isDirectory());
+  },
+  'projects:engine': (id) => projectEngine(id).then((e) => e && e.info),
+  'projects:launchEngine': async (id) => {
+    const e = await projectEngine(id);
+    if (!e || !e.launch) throw new Error('No installed engine to open this project with.');
+    if (e.launch.open) {
+      const err = await shell.openPath(e.launch.open);
+      if (err) throw new Error(err);
+    } else {
+      // Wait until it has started (or failed): an unhandled 'error' would crash the app.
+      await new Promise((resolve, reject) => {
+        const child = require('node:child_process').spawn(e.launch.exe, e.launch.args, { detached: true, stdio: 'ignore', cwd: store.rootOf(id) });
+        child.once('spawn', () => { child.unref(); resolve(); });
+        child.once('error', (err) => reject(new Error(`Couldn't start ${path.basename(e.launch.exe)}: ${err.message}`)));
+      });
+    }
+    return e.info;
   },
   'clipboard:write': (text) => clipboard.writeText(String(text)),
   'installed:get': () => installedView(),
