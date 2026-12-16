@@ -463,6 +463,30 @@ function applyPrefs() {
   }
 }
 
+// The page's process died (crash, out of memory, or blocked by Windows).
+// Reload once; if it dies again within a minute, explain and let the user
+// reload or quit.
+let rendererFailures = [];
+async function onRendererGone(details) {
+  if (!win || win.isDestroyed() || details.reason === 'clean-exit') return;
+  console.log(`[renderer gone] ${details.reason} (exit code ${details.exitCode})`);
+  const now = Date.now();
+  rendererFailures = rendererFailures.filter((t) => now - t < 60e3).concat(now);
+  if (!win.isVisible()) win.show();
+  if (rendererFailures.length === 1) return win.webContents.reload();
+  const r = await dialog.showMessageBox(win, {
+    type: 'error',
+    title: 'VG Builder',
+    message: 'VG Builder\'s window stopped working.',
+    detail: `Reason: ${details.reason}. Your projects and notes are safe: they're saved as you go.\n\nIf this keeps happening right after installing or updating, Windows Smart App Control or antivirus may have blocked one of VG Builder's files. Wait a minute and reload, or restart VG Builder.`,
+    buttons: ['Reload', 'Quit'],
+    defaultId: 0,
+    cancelId: 1,
+  });
+  if (r.response === 0 && !win.isDestroyed()) win.webContents.reload();
+  else app.quit();
+}
+
 function createWindow() {
   win = new BrowserWindow({
     width: 1440,
@@ -480,6 +504,11 @@ function createWindow() {
     },
   });
   win.once('ready-to-show', () => win.show());
+  // Never leave an invisible window: if the page hasn't shown in time (its
+  // process can fail to start, e.g. when Windows blocks one of Electron's
+  // files), show the window anyway so the user can see what happened.
+  setTimeout(() => win && !win.isDestroyed() && !win.isVisible() && win.show(), 10e3);
+  win.webContents.on('render-process-gone', (_e, details) => onRendererGone(details));
   win.webContents.on('did-finish-load', applyPrefs);
   // Dev self-check: VGB_SNAPSHOT=out.png captures the window and quits;
   // renderer errors are echoed to stdout.
@@ -517,7 +546,10 @@ app.whenReady().then(async () => {
   if (!(await installer.handleStartup())) return app.quit();
   if (!app.requestSingleInstanceLock()) return app.quit();
   app.on('second-instance', () => {
-    if (win) {
+    if (win && !win.isDestroyed()) {
+      // Opening VG Builder again also repairs a window that never loaded.
+      if (win.webContents.isCrashed()) win.webContents.reload();
+      if (!win.isVisible()) win.show();
       if (win.isMinimized()) win.restore();
       win.focus();
     }
