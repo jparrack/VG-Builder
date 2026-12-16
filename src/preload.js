@@ -37,7 +37,7 @@ contextBridge.exposeInMainWorld('vg', {
   },
   gdd: {
     get: (id) => call('gdd:get', id),
-    save: (id, doc) => call('gdd:save', id, doc),
+    save: (id, doc, opts) => call('gdd:save', id, doc, opts),
     check: (id) => call('gdd:check', id),
     importObsidian: (kind) => call('gdd:import', kind),
     copyStatus: (id) => call('gddCopy:status', id),
@@ -109,4 +109,16 @@ contextBridge.exposeInMainWorld('vg', {
   pathForFile: (file) => webUtils.getPathForFile(file),
   isDir: (p) => call('path:isDir', p),
   onProjectChanged: (cb) => ipcRenderer.on('project-changed', (_e, id) => cb(id)),
+  onGddExternal: (cb) => ipcRenderer.on('gdd-external', (_e, id) => cb(id)),
+  onOpenProject: (cb) => ipcRenderer.on('open-project', (_e, id) => cb(id)),
+  // The "Edit with VG Builder" window: works only on the file it was opened on.
+  quick: {
+    open: () => call('quick:open'),
+    check: () => call('quick:check'),
+    save: (doc, opts) => call('quick:save', doc, opts),
+    useProjectDoc: () => call('quick:useProjectDoc'),
+    openInApp: () => call('quick:openInApp'),
+    reveal: () => call('quick:reveal'),
+    onCheck: (cb) => ipcRenderer.on('quick-check', () => cb()),
+  },
 });

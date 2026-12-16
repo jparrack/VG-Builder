@@ -99,6 +99,14 @@ Still open:
   While the Design Doc tab is open, the app checks every 15 s and when its
   window regains focus. With no unsaved edits it reloads; otherwise a banner
   offers "Load newer version" or "Keep editing".
+- ~~Edit the design doc on a PC without opening the whole app.~~ Done in 0.9.0:
+  "Edit with VG Builder" in Explorer's right-click menu (project folders,
+  gdd.json, .md notes) opens a one-doc window. Saves now notice a newer
+  version in every project, not only shared ones, and "This file has been
+  updated" offers Use newer version / Keep my version in both windows.
+  Follow-ups: an App settings switch to turn the Explorer entries off; a
+  modern Windows 11 top-level menu entry needs a signed package, so it stays
+  under "Show more options".
 - An unreachable network share can take up to 5 s to time out per check.
 
 ## 6. New features

@@ -67,7 +67,8 @@ async function readText(file) {
 
 function parseJson(text, file) {
   try {
-    return JSON.parse(text);
+    // Some editors (and PowerShell) start UTF-8 files with a byte order mark.
+    return JSON.parse(String(text).replace(/^\uFEFF/, ''));
   } catch {
     throw new Error(`${file} is not valid JSON. Fix or remove it and try again.`);
   }
@@ -328,10 +329,10 @@ class Store extends EventEmitter {
     this.saveState();
   }
 
-  async keepConflictCopy(sharedPath, text, what) {
+  async keepConflictCopy(sharedPath, text, what, message) {
     const copy = sharedPath.replace(/\.json$/, `.conflict-${pcName()}-${fileStamp()}.json`);
     await writeTextAtomic(copy, text);
-    this.emit('notice', `${what} was changed on another PC while this PC's copy also changed. The shared version was kept; this PC's version is saved as ${copy}`);
+    this.emit('notice', message ? message(copy) : `${what} was changed on another PC while this PC's copy also changed. The shared version was kept; this PC's version is saved as ${copy}`);
     return copy;
   }
 
@@ -1075,18 +1076,24 @@ class Store extends EventEmitter {
     return { changed: hash !== this.gddBase.get(id), hash };
   }
 
-  // Returns the saved doc. In shared mode, if someone else saved the doc since
-  // this PC loaded it, ours is kept as a conflict copy and the shared version
-  // is returned with `conflict` set, so the editor can show it.
-  async saveGdd(id, doc) {
+  // Returns the saved doc. If the doc was saved elsewhere since this window
+  // loaded it (another PC, or an "Edit with VG Builder" window), ours is kept
+  // as a conflict copy and the newer version is returned with `conflict` set,
+  // so the editor can show it. force: save ours anyway (the user chose it).
+  async saveGdd(id, doc, { force = false } = {}) {
     const clean = cleanGdd(doc, true);
     return this.enqueue(id + ':gdd', async () => {
-      if (this.isShared() && this.gddBase.has(id) && (await this.isOnline())) {
+      const shared = this.isShared() && (await this.isOnline());
+      if (!force && this.gddBase.has(id) && (shared || !this.isShared())) {
         const current = await this.readDoc(id, 'gdd');
         if (current != null && sha1(current) !== this.gddBase.get(id)) {
-          const copy = await this.keepConflictCopy(this.sharedFile(id, 'gdd'), toText(clean), 'The design doc');
+          // Read the newer version first: if it can't be read, nothing is marked as seen.
+          const newer = cleanGdd(parseJson(current, 'gdd.json'), false);
+          const copy = shared
+            ? await this.keepConflictCopy(this.sharedFile(id, 'gdd'), toText(clean), 'The design doc')
+            : await this.keepConflictCopy(this.localFile(id, 'gdd'), toText(clean), 'The design doc', (c) => `The design doc was saved somewhere else while you were editing it here. The newer version is shown; your version is saved as ${c}`);
           this.gddBase.set(id, sha1(current));
-          return { ...cleanGdd(parseJson(current, 'gdd.json'), false), conflict: copy };
+          return { ...newer, conflict: copy };
         }
       }
       const text = toText(clean);

@@ -10,6 +10,7 @@ const { execFile, spawn } = require('node:child_process');
 const fs = require('node:fs');
 const fsp = fs.promises;
 const path = require('node:path');
+const shellMenu = require('./shellmenu');
 
 const APP_NAME = 'VG Builder';
 const EXE_NAME = 'VG Builder.exe';
@@ -81,6 +82,8 @@ async function install() {
   await v('NoModify', 'REG_DWORD', 1);
   await v('NoRepair', 'REG_DWORD', 1);
   await v('EstimatedSize', 'REG_DWORD', await dirSizeKB(dest));
+  // Explorer's "Edit design doc with VG Builder" entries. Not worth failing the install over.
+  await shellMenu.register(exe).catch((e) => console.error('Explorer menu:', e.message));
   return exe;
 }
 
@@ -109,6 +112,7 @@ async function uninstall({ silent }) {
     }
   }
   await reg(['delete', UNINSTALL_KEY, '/f']).catch(() => {});
+  await shellMenu.unregister();
   if (removeData) fs.rmSync(app.getPath('userData'), { recursive: true, force: true });
   // The running exe can't delete its own folder: let cmd.exe do it once we exit.
   const dir = installDir();

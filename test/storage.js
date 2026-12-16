@@ -185,6 +185,25 @@ const backup = require('../src/backup');
   const r3 = await backup.restoreBackup(pcC, good.path, { projects: [{ id: 'nope' }] });
   assert.equal(r3.errors.length, 1);
 
+  // --- Without a shared folder: the doc saved somewhere else (an "Edit with
+  // VG Builder" window, another app) while this window had it open.
+  const docC = await pcC.getGdd(id);
+  const gddFile = path.join(projC, '.vgbuilder', 'gdd.json');
+  fs.writeFileSync(gddFile, JSON.stringify({ ...docC, sections: [{ id: 's1', title: 'Pitch', body: 'From the quick editor' }] }, null, 2));
+  assert.equal((await pcC.checkGdd(id)).changed, true, 'noticed without a shared folder');
+  const noticesC = [];
+  pcC.on('notice', (t) => noticesC.push(t));
+  const kept = await pcC.saveGdd(id, { ...docC, sections: [{ id: 's1', title: 'Pitch', body: 'Main window' }] });
+  assert.equal(kept.sections[0].body, 'From the quick editor', 'the newer version is kept and shown');
+  assert.ok(kept.conflict && JSON.parse(fs.readFileSync(kept.conflict, 'utf8')).sections[0].body === 'Main window', 'ours is saved as a copy');
+  assert.match(noticesC[0], /saved somewhere else/);
+  // "Keep my version": save over the newer one
+  fs.writeFileSync(gddFile, JSON.stringify({ ...docC, sections: [{ id: 's1', title: 'Pitch', body: 'Newer again' }] }, null, 2));
+  const forced = await pcC.saveGdd(id, { ...docC, sections: [{ id: 's1', title: 'Pitch', body: 'Mine wins' }] }, { force: true });
+  assert.ok(!forced.conflict);
+  assert.equal((await pcC.getGdd(id)).sections[0].body, 'Mine wins');
+  assert.equal((await pcC.checkGdd(id)).changed, false);
+
   fs.rmSync(tmp, { recursive: true, force: true });
   console.log('storage test passed');
 })().catch((e) => {

@@ -4,7 +4,7 @@ const path = require('node:path');
 const fs = require('node:fs');
 const fsp = fs.promises;
 const { pathToFileURL } = require('node:url');
-const { Store, defaultUserName, META_DIR } = require('./store');
+const { Store, defaultUserName, META_DIR, samePath } = require('./store');
 const { scanProject, detectTools, categorize } = require('./scanner');
 const { detectInstalled, inspectPath, sortItems, versionMatches, KNOWN_NAMES, KNOWN_CATEGORIES } = require('./installed');
 
@@ -332,10 +332,12 @@ const handlers = {
     syncGddCopy(id, doc).catch(() => {}); // bring the copy up to date (e.g. after another PC saved)
     return doc;
   },
-  'gdd:save': async (id, doc) => {
-    const saved = await store.saveGdd(id, doc);
+  'gdd:save': async (id, doc, opts) => {
+    const saved = await store.saveGdd(id, doc, { force: !!(opts && opts.force) });
     lastDoc.set(id, saved);
     syncGddCopy(id, saved).catch(() => {});
+    // An "Edit with VG Builder" window on the same doc checks for the change now.
+    for (const q of quickWins.values()) if (q.pid === id && !q.win.isDestroyed()) q.win.webContents.send('quick-check');
     return saved;
   },
   'gddCopy:status': async (id) => {
@@ -599,17 +601,25 @@ const handlers = {
     const st = updater.status();
     return shell.openExternal((st.latest && st.latest.notesUrl) || st.releasesPage);
   },
-  'app:info': () => ({ defaultUserName: defaultUserName(), version: app.getVersion(), portable: installer.isPortableBuild(), installed: installer.isInstalledCopy(), installDir: installer.installDir() }),
+  'app:info': () => ({ defaultUserName: defaultUserName(), version: app.getVersion(), portable: installer.isPortableBuild(), installed: installer.isInstalledCopy(), installDir: installer.installDir(), startProject: takePendingProject() }),
 };
 
+// Work still running (e.g. a save sent as a window closes) is waited for before quitting.
+const inflight = new Set();
+function track(p) {
+  inflight.add(p);
+  p.finally(() => inflight.delete(p)).catch(() => {});
+  return p;
+}
+
 for (const [channel, fn] of Object.entries(handlers)) {
-  ipcMain.handle(channel, async (_e, ...args) => {
+  ipcMain.handle(channel, (_e, ...args) => track((async () => {
     try {
       return { ok: true, value: await fn(...args) };
     } catch (e) {
       return { ok: false, error: e && e.message ? e.message : String(e) };
     }
-  });
+  })()));
 }
 
 // Theme goes through nativeTheme so the title bar, native menus and the
@@ -618,9 +628,9 @@ const windowBg = () => (nativeTheme.shouldUseDarkColors ? '#14161a' : '#f6f7f9')
 function applyPrefs() {
   const { theme, zoom } = store.config.prefs;
   nativeTheme.themeSource = theme;
-  if (win && !win.isDestroyed()) {
-    win.setBackgroundColor(windowBg());
-    win.webContents.setZoomFactor(zoom);
+  for (const w of BrowserWindow.getAllWindows()) {
+    w.setBackgroundColor(windowBg());
+    w.webContents.setZoomFactor(zoom);
   }
 }
 
@@ -664,37 +674,219 @@ function createWindow() {
       sandbox: true,
     },
   });
-  win.once('ready-to-show', () => win.show());
+  win.webContents.on('render-process-gone', (_e, details) => onRendererGone(details));
+  prepareWindow(win);
+  win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
+}
+
+// Shared by the main window and the design doc windows.
+let snapshotTaken = false;
+function prepareWindow(w) {
+  w.once('ready-to-show', () => w.show());
   // Never leave an invisible window: if the page hasn't shown in time (its
   // process can fail to start, e.g. when Windows blocks one of Electron's
   // files), show the window anyway so the user can see what happened.
-  setTimeout(() => win && !win.isDestroyed() && !win.isVisible() && win.show(), 10e3);
-  win.webContents.on('render-process-gone', (_e, details) => onRendererGone(details));
-  win.webContents.on('did-finish-load', applyPrefs);
-  // Dev self-check: VGB_SNAPSHOT=out.png captures the window and quits;
+  setTimeout(() => !w.isDestroyed() && !w.isVisible() && w.show(), 10e3);
+  w.webContents.on('did-finish-load', applyPrefs);
+  // Dev self-check: VGB_SNAPSHOT=out.png captures the first window and quits;
   // renderer errors are echoed to stdout.
-  win.webContents.on('console-message', (e) => {
+  w.webContents.on('console-message', (e) => {
     if (e.level === 'error' || e.level === 'warning') console.log(`[renderer ${e.level}] ${e.message}`);
   });
-  if (process.env.VGB_SNAPSHOT) {
-    win.webContents.once('did-finish-load', () => {
+  if (process.env.VGB_SNAPSHOT && !snapshotTaken) {
+    snapshotTaken = true;
+    w.webContents.once('did-finish-load', () => {
       setTimeout(async () => {
-        if (process.env.VGB_SNAPSHOT_JS) await win.webContents.executeJavaScript(process.env.VGB_SNAPSHOT_JS).catch((e) => console.log('[snapshot js]', e.message));
+        if (process.env.VGB_SNAPSHOT_JS) await w.webContents.executeJavaScript(process.env.VGB_SNAPSHOT_JS).catch((e) => console.log('[snapshot js]', e.message));
         setTimeout(async () => {
-          const img = await win.webContents.capturePage();
+          const img = await w.webContents.capturePage();
           fs.writeFileSync(process.env.VGB_SNAPSHOT, img.toPNG());
           app.quit();
         }, 1500);
       }, 2500);
     });
   }
-  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
-  win.webContents.on('will-navigate', (e) => e.preventDefault());
-  win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
+  w.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  w.webContents.on('will-navigate', (e) => e.preventDefault());
+}
+
+function showWindow(w) {
+  if (w.webContents.isCrashed()) w.webContents.reload();
+  if (!w.isVisible()) w.show();
+  if (w.isMinimized()) w.restore();
+  w.focus();
+}
+
+// The main window, opened on a project if given.
+let pendingProject = null;
+function takePendingProject() {
+  const id = pendingProject;
+  pendingProject = null;
+  return id;
+}
+function openMainWindow(pid) {
+  if (win && !win.isDestroyed()) {
+    if (pid) send('open-project', pid);
+    return showWindow(win);
+  }
+  pendingProject = pid || null;
+  createWindow();
+}
+
+// ------------------------------------------- "Edit with VG Builder" windows
+// Explorer's right-click entry runs VG Builder with --gdd <path> (a project
+// folder, a design doc .json or a Markdown note). Each opens its own small
+// editor window. The page never names a file: it only edits the one it was
+// opened on. A project's own design doc is read and saved through the store,
+// so a shared-folder project saves to the shared copy like the main window.
+const quickedit = require('./quickedit');
+const quickWins = new Map(); // webContents id -> { win, target, pid, meta, baseHash, projectDoc }
+
+function projectForFile(file) {
+  return store.config.projects.find((p) => {
+    try {
+      return samePath(store.localFile(p.id, 'gdd'), file);
+    } catch {
+      return false;
+    }
+  }) || null;
+}
+// Inside the store's queue for the doc, so reads and writes don't interleave.
+const inQueue = (q, fn) => (q.pid ? store.enqueue(q.pid + ':gdd', fn) : fn());
+const ioOf = (q) => (q.pid ? { read: () => store.readDoc(q.pid, 'gdd'), write: (text) => store.writeDoc(q.pid, 'gdd', text) } : quickedit.fileIO(q.target.file));
+
+async function bindTarget(q, p) {
+  q.target = await quickedit.resolveTarget(p);
+  const proj = projectForFile(q.target.file);
+  q.pid = proj ? proj.id : null;
+}
+
+const argAfter = (argv, flag) => {
+  const i = argv.indexOf(flag);
+  return i >= 0 && argv[i + 1] ? argv[i + 1] : null;
+};
+
+async function openQuick(p, cwd) {
+  const q = {};
+  try {
+    await bindTarget(q, path.resolve(cwd || process.cwd(), String(p).replace(/^"|"$/g, '')));
+  } catch (e) {
+    dialog.showErrorBox("VG Builder can't edit this", e.message);
+    return null;
+  }
+  for (const o of quickWins.values()) {
+    if (!o.win.isDestroyed() && samePath(o.target.file, q.target.file)) {
+      showWindow(o.win);
+      return o.win;
+    }
+  }
+  const w = new BrowserWindow({
+    width: 1100,
+    height: 760,
+    minWidth: 720,
+    minHeight: 460,
+    backgroundColor: windowBg(),
+    title: `${q.target.name}: design doc`,
+    show: false,
+    webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true },
+  });
+  q.win = w;
+  const wcId = w.webContents.id;
+  quickWins.set(wcId, q);
+  w.on('closed', () => quickWins.delete(wcId));
+  w.webContents.on('render-process-gone', (_e, d) => d.reason !== 'clean-exit' && !w.isDestroyed() && w.webContents.reload());
+  prepareWindow(w);
+  // The page blocks closing while it holds edits it couldn't save.
+  w.webContents.on('will-prevent-unload', (e) => {
+    const r = dialog.showMessageBoxSync(w, {
+      type: 'warning',
+      title: 'VG Builder',
+      message: 'Close without saving your changes?',
+      detail: 'This file was updated somewhere else, so your latest changes haven\'t been saved. Choose a version in the window to save them.',
+      buttons: ['Close without saving', 'Cancel'],
+      defaultId: 1,
+      cancelId: 1,
+    });
+    if (r === 0) e.preventDefault();
+  });
+  w.loadFile(path.join(__dirname, 'renderer', 'quick.html'));
+  return w;
+}
+
+const quickHandlers = {
+  'quick:open': async (q) => {
+    const r = await inQueue(q, () => quickedit.openDoc(q.target, ioOf(q)));
+    q.meta = r.meta;
+    q.baseHash = r.baseHash;
+    q.projectDoc = r.projectDoc;
+    const project = q.pid ? await store.getProject(q.pid).catch(() => null) : null;
+    q.win.setTitle(`${q.target.name}: design doc`);
+    return {
+      doc: r.doc,
+      kind: q.target.kind,
+      name: q.target.name,
+      file: q.target.file,
+      folder: q.target.folder,
+      titleLine: q.target.kind !== 'md' || !!r.meta.titleLine,
+      project: q.pid ? { id: q.pid, name: (project && project.name) || q.target.name, shared: store.isShared() } : null,
+      isCopy: !!r.projectDoc,
+    };
+  },
+  'quick:check': async (q) => {
+    if (q.baseHash === undefined) return { changed: false };
+    const r = await inQueue(q, () => quickedit.checkDoc(q.target, q.baseHash, ioOf(q)));
+    return { changed: r.changed, hash: r.hash };
+  },
+  'quick:save': async (q, doc, opts) => {
+    if (!doc || !Array.isArray(doc.sections)) throw new Error('Nothing to save.');
+    const r = await inQueue(q, () => quickedit.saveDoc(q.target, doc, q.meta, q.baseHash, { force: !!(opts && opts.force), io: ioOf(q) }));
+    if (r.changed) return { changed: true, hash: r.hash };
+    q.baseHash = r.hash;
+    if (q.pid) {
+      // The main window shows "This file has been updated"; the Markdown copy follows.
+      send('gdd-external', q.pid);
+      const saved = { ...doc, updatedAt: r.savedAt };
+      lastDoc.set(q.pid, saved);
+      syncGddCopy(q.pid, saved).catch(() => {});
+    }
+    return { savedAt: r.savedAt };
+  },
+  // A Markdown copy made by VG Builder: edit the design doc it was made from.
+  'quick:useProjectDoc': async (q) => {
+    if (!q.projectDoc) throw new Error('This note isn\'t a copy of a design doc.');
+    await bindTarget(q, path.dirname(path.dirname(q.projectDoc)));
+    q.projectDoc = null;
+    return quickHandlers['quick:open'](q);
+  },
+  'quick:openInApp': (q) => openMainWindow(q.pid),
+  'quick:reveal': (q) => {
+    if (fs.existsSync(q.target.file)) shell.showItemInFolder(q.target.file);
+    else shell.openPath(q.target.folder);
+  },
+};
+for (const [channel, fn] of Object.entries(quickHandlers)) {
+  ipcMain.handle(channel, (e, ...args) => track((async () => {
+    const q = quickWins.get(e.sender.id);
+    if (!q) return { ok: false, error: 'This window isn\'t a design doc editor.' };
+    try {
+      return { ok: true, value: await fn(q, ...args) };
+    } catch (err) {
+      return { ok: false, error: err && err.message ? err.message : String(err) };
+    }
+  })()));
 }
 
 if (process.env.VGB_USER_DATA) app.setPath('userData', path.resolve(process.env.VGB_USER_DATA));
 if (process.platform === 'win32') app.setAppUserModelId(installer.AUMID);
+
+// Let saves finish (at most 5 s) before quitting, so no file is left half written.
+let quitWaited = false;
+app.on('will-quit', (e) => {
+  if (quitWaited || !inflight.size) return;
+  e.preventDefault();
+  quitWaited = true;
+  Promise.race([Promise.allSettled([...inflight]), new Promise((r) => setTimeout(r, 5000))]).then(() => app.quit());
+});
 
 app.on('window-all-closed', () => {
   for (const id of [...watchers.keys()]) unwatch(id);
@@ -706,14 +898,13 @@ app.whenReady().then(async () => {
   // so running a newer build offers an update even while the old one is open.
   if (!(await installer.handleStartup())) return app.quit();
   if (!app.requestSingleInstanceLock()) return app.quit();
-  app.on('second-instance', () => {
-    if (win && !win.isDestroyed()) {
-      // Opening VG Builder again also repairs a window that never loaded.
-      if (win.webContents.isCrashed()) win.webContents.reload();
-      if (!win.isVisible()) win.show();
-      if (win.isMinimized()) win.restore();
-      win.focus();
-    }
+  app.on('second-instance', (_e, argv, cwd) => {
+    if (!store) return; // still starting
+    // "Edit with VG Builder" in Explorer: open that design doc in its own window.
+    const gdd = argAfter(argv, '--gdd');
+    if (gdd) return openQuick(gdd, cwd);
+    // Opening VG Builder again also repairs a window that never loaded.
+    openMainWindow();
   });
   store = new Store(app.getPath('userData'));
   await store.init();
@@ -728,7 +919,10 @@ app.whenReady().then(async () => {
   updater = new Updater({ userDir: app.getPath('userData'), canInstall: installer.isPortableBuild() });
   await updater.load();
   updater.on('status', (s) => send('update-status', s));
-  createWindow();
+  const gdd = argAfter(process.argv, '--gdd');
+  if (gdd) {
+    if (!(await openQuick(gdd))) return app.quit();
+  } else createWindow();
   // Check for a new release shortly after start-up, then every few hours
   // (the updater itself checks GitHub at most once a day).
   const autoCheck = () => store.config.prefs.autoUpdate && !process.env.VGB_SNAPSHOT && updater.maybeCheck();
