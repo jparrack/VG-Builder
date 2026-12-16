@@ -2749,6 +2749,76 @@ async function gddCheckRemote() {
   gddDrawRemoteBanner();
 }
 
+// ---- import from Obsidian
+// Pick notes or a folder, see what will be imported, then add the sections
+// after the existing ones or replace the doc. An Undo stays on the notice.
+async function importObsidianDialog() {
+  const g = state.gdd;
+  if (!g) return;
+  flushGdd();
+  const kind = await modal({
+    title: 'Import from Obsidian',
+    body: h('div', null,
+      h('p', { style: 'margin-top:0' }, 'Choose one note to split into sections at its headings, several notes to make one section each, or a vault (or a folder in it) to import every note.'),
+      h('p', { class: 'muted' }, 'Links between notes become plain text, callouts become quotes, ==highlights== become bold, and %%comments%% and note properties are left out. Images and embedded notes become short placeholders, because the design doc stores text only. Your Obsidian files are only read, never changed.')),
+    actions: [
+      { label: 'Cancel', value: null },
+      { label: 'Choose notes…', value: 'files' },
+      { label: 'Choose a vault or folder…', value: 'folder', primary: true },
+    ],
+  });
+  if (!kind) return;
+  const r = await guard(() => api.gdd.importObsidian(kind));
+  if (!r) return;
+  if (!r.sections.length) return toast('Those notes have no text to import.', true);
+  const hasDoc = !!(g.doc && g.doc.sections.length);
+  const words = (t) => (t.match(/\S+/g) || []).length;
+  const shown = r.sections.slice(0, 12);
+  let mode = 'add';
+  const modeBox = hasDoc ? h('div', { class: 'segmented', role: 'group', 'aria-label': 'Import into the design doc', style: 'margin:4px 0 12px' },
+    [['add', 'Add after existing sections'], ['replace', 'Replace the design doc']].map(([v, label]) =>
+      h('button', { type: 'button', 'aria-pressed': String(v === mode), onclick: (e) => {
+        mode = v;
+        for (const b of e.currentTarget.parentNode.children) b.setAttribute('aria-pressed', String(b === e.currentTarget));
+      } }, label))) : null;
+  const ok = await modal({
+    title: `Import ${r.sections.length} section${r.sections.length === 1 ? '' : 's'}`,
+    wide: true,
+    body: h('div', null,
+      h('p', { style: 'margin-top:0' }, `From ${r.source}`, r.title ? `, titled "${r.title}"` : '', `: ${r.notes} note${r.notes === 1 ? '' : 's'} read.`),
+      modeBox,
+      h('ol', { class: 'import-list' }, shown.map((x) => h('li', null, h('span', null, x.title || 'Untitled section'), h('span', { class: 'muted' }, `${words(x.body)} words`)))),
+      r.sections.length > shown.length ? h('p', { class: 'muted' }, `…and ${r.sections.length - shown.length} more.`) : null,
+      r.warnings.length ? h('ul', { class: 'import-notes muted' }, r.warnings.map((w) => h('li', null, w))) : null),
+    actions: [{ label: 'Cancel', value: false }, { label: 'Import', value: true, primary: true }],
+  });
+  if (!ok || state.gdd !== g) return;
+  const before = g.doc ? JSON.parse(JSON.stringify(g.doc)) : null;
+  const added = r.sections.map((x) => ({ id: newId(), title: x.title || 'Untitled section', body: x.body }));
+  if (!hasDoc || mode === 'replace') {
+    g.doc = { title: r.title || (g.doc && g.doc.title) || `${state.meta.name}: Game Design Document`, sections: added };
+    g.history.clear();
+  } else {
+    g.doc.sections.push(...added);
+    if (!g.doc.title && r.title) g.doc.title = r.title;
+  }
+  g.sel = added[0].id;
+  g.mode = 'edit';
+  gddChanged();
+  renderMain();
+  const msg = `Imported ${added.length} section${added.length === 1 ? '' : 's'} from Obsidian.`;
+  if (!before) return toast(msg);
+  toast(msg, false, 12000, { label: 'Undo', onClick: () => {
+    if (state.gdd !== g) return;
+    g.doc = before;
+    g.sel = (before.sections[0] || {}).id || null;
+    g.history.clear();
+    gddChanged();
+    if (state.view === 'design') renderMain();
+    toast('Import undone.');
+  } });
+}
+
 async function gddReload(message) {
   const g = state.gdd;
   const doc = await guard(() => api.gdd.get(g.pid));
@@ -2815,7 +2885,11 @@ function viewDesign() {
           g.sel = g.doc.sections[0].id;
           gddChanged();
           renderMain();
-        } }, h('div', { style: 'font-weight:600;margin-bottom:4px' }, t.label), h('div', { class: 'lbl' }, t.desc), h('div', { class: 'lbl', style: 'margin-top:6px' }, `${t.sections.length} section(s)`)))));
+        } }, h('div', { style: 'font-weight:600;margin-bottom:4px' }, t.label), h('div', { class: 'lbl' }, t.desc), h('div', { class: 'lbl', style: 'margin-top:6px' }, `${t.sections.length} section(s)`))),
+        h('div', { class: 'card', style: 'cursor:pointer', onclick: () => importObsidianDialog() },
+          h('div', { style: 'font-weight:600;margin-bottom:4px' }, 'Import from Obsidian'),
+          h('div', { class: 'lbl' }, 'Bring in a design doc you already wrote: one note, several notes, or a whole vault.'),
+          h('div', { class: 'lbl', style: 'margin-top:6px' }, 'Markdown (.md)'))));
   }
 
   const doc = g.doc;
@@ -2865,6 +2939,7 @@ function viewDesign() {
       h('button', { class: 'btn small' + (g.mode === 'edit' ? ' primary' : ''), onclick: () => { g.mode = 'edit'; renderMain(); } }, 'Write'),
       h('button', { class: 'btn small' + (g.mode === 'preview' ? ' primary' : ''), onclick: () => { flushGdd(); g.mode = 'preview'; renderMain(); } }, 'Preview')),
     h('div', { style: 'flex:1' }),
+    h('button', { class: 'btn small', title: 'Import notes from Obsidian', onclick: () => importObsidianDialog() }, 'Import…'),
     h('button', { class: 'btn small', onclick: () => guard(() => api.copy(gddMarkdown(doc))).then(() => toast('Copied as Markdown')) }, 'Copy'),
     h('button', { class: 'btn small', onclick: async () => {
       flushGdd();

@@ -491,3 +491,9 @@ table.installed-table td { overflow: hidden; text-overflow: ellipsis; }
 .tabs .tab { white-space: nowrap; flex: none; }
 .tabs::-webkit-scrollbar { height: 4px; }
 .tabs::-webkit-scrollbar-button { display: none; }
+
+/* Obsidian import preview */
+.import-list { margin: 0 0 10px; padding-left: 24px; max-height: 320px; overflow-y: auto; }
+.import-list li { padding: 3px 0; }
+.import-list li span:first-child { margin-right: 10px; }
+.import-notes { margin: 8px 0 0; padding-left: 18px; font-size: 12px; }

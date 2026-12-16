@@ -107,6 +107,7 @@ function installedView() {
 const installer = require('./installer');
 const backup = require('./backup');
 const { Updater } = require('./updater');
+const obsidian = require('./obsidian');
 let updater;
 
 const send = (channel, ...args) => win && !win.isDestroyed() && win.webContents.send(channel, ...args);
@@ -269,6 +270,18 @@ const handlers = {
   'gdd:get': (id) => store.getGdd(id),
   'gdd:save': (id, doc) => store.saveGdd(id, doc),
   'gdd:check': (id) => store.checkGdd(id),
+  // Import Obsidian notes: the picker and the reading both happen here, so the
+  // page never hands the main process an arbitrary path.
+  'gdd:import': async (kind) => {
+    const folder = kind === 'folder';
+    // VGB_TEST_IMPORT (dev self-checks only) stands in for the picker.
+    const r = process.env.VGB_TEST_IMPORT ? { canceled: false, filePaths: process.env.VGB_TEST_IMPORT.split('|') } : await dialog.showOpenDialog(win, folder
+      ? { title: 'Choose an Obsidian vault or a folder of notes', properties: ['openDirectory'] }
+      : { title: 'Choose one or more Obsidian notes', properties: ['openFile', 'multiSelections'], filters: [{ name: 'Markdown notes', extensions: ['md'] }] });
+    if (r.canceled || !r.filePaths.length) return null;
+    const result = folder ? await obsidian.importFolder(r.filePaths[0]) : await obsidian.importFiles(r.filePaths);
+    return { ...result, source: folder ? r.filePaths[0] : r.filePaths.length === 1 ? r.filePaths[0] : `${r.filePaths.length} notes` };
+  },
   'assets:update': (id, rels, patch, opts) => store.updateAssets(id, rels, patch || {}, opts || {}),
   'assets:forget': (id, rels) => store.forgetAssets(id, rels),
   'assets:restore': (id, snap, note) => store.restoreAssets(id, snap || {}, note),

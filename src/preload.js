@@ -37,6 +37,7 @@ contextBridge.exposeInMainWorld('vg', {
     get: (id) => call('gdd:get', id),
     save: (id, doc) => call('gdd:save', id, doc),
     check: (id) => call('gdd:check', id),
+    importObsidian: (kind) => call('gdd:import', kind),
   },
   external: {
     upsert: (id, item, opts) => call('external:upsert', id, item, opts),

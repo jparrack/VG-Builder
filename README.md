@@ -11,6 +11,7 @@ A Windows desktop app that tracks the **assets** and the **tools** used in your 
   - Write in plain text or Markdown and switch to a rendered preview.
   - The "Insert" menu adds the project's tools list, third-party assets, checklists or tables.
   - Keyboard: Ctrl+] / Ctrl+[ indent and outdent lines, and Ctrl+Z / Ctrl+Y undo and redo per section. Tab moves to the next control.
+  - **Import from Obsidian** (Import… on the Design Doc tab, or the card when there's no doc yet): one note is split into sections at its headings; several notes, or a vault folder, become one section per note, in the order of the index/MOC note's links. `[[links]]` become plain text, callouts become quotes, `==highlights==` bold; `%%comments%%` and note properties are left out; images and embedded notes become placeholders. Add after the existing sections or replace the doc; the notice has Undo. Obsidian files are only read.
   - Saves automatically to `.vgbuilder/gdd.json`. Copy it, or export it as a `.md` file.
   - With a shared folder, it picks up another PC's save while it's open. If you have unsaved edits, it asks first.
 - **Asset browser**: grid and list views, image thumbnails, audio and video previews, search, and filters (type, status, origin, tag, issues). Ctrl/Shift-click (or Ctrl+A) selects several items for batch edits. Each batch edit shows what it changed with an **Undo** button, and Ctrl+Z undoes batch edits newest first (the last 20 for the open project). Undo puts back only the fields that edit changed.
