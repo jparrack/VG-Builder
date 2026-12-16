@@ -2472,6 +2472,7 @@ function viewSettings() {
         }
       } }, 'Save')),
     fieldsPanel(),
+    gddCopyPanel(),
     h('div', { class: 'panel' },
       h('h3', null, 'Storage'),
       h('dl', { class: 'kv' }, h('dt', null, 'Folder'), h('dd', null, proj ? proj.root : ''), h('dt', null, 'Metadata'), h('dd', { class: 'mono' }, '.vgbuilder/project.json')),
@@ -2480,6 +2481,66 @@ function viewSettings() {
       h('h3', null, 'Remove project'),
       h('p', { class: 'muted' }, 'Removes the project from this list. Files and the .vgbuilder folder stay on disk; add the folder again to restore everything.'),
       h('button', { class: 'btn danger', onclick: () => removeProject(state.pid) }, 'Remove from VG Builder')));
+}
+
+// ---- design doc: always-up-to-date Markdown copy
+// state.gddCopy[pid] = status from the main process (undefined = not loaded yet).
+state.gddCopy = {};
+api.onGddCopyStatus((id, s) => {
+  state.gddCopy[id] = s;
+  updateGddStatus();
+  if (state.pid === id && state.page === 'project' && state.view === 'settings') renderMain();
+});
+
+function gddCopyPanel() {
+  const pid = state.pid;
+  if (!(pid in state.gddCopy)) {
+    state.gddCopy[pid] = null;
+    api.gdd.copyStatus(pid).then((s) => {
+      state.gddCopy[pid] = s;
+      if (state.pid === pid && state.view === 'settings') renderMain();
+    }).catch(() => {});
+  }
+  const c = state.gddCopy[pid];
+  const choose = async () => {
+    const r = await guard(() => api.gdd.copyChoose(pid));
+    if (!r) return;
+    if (r.foreign && !(await confirmBox('Replace this file?', `${r.path} already exists and wasn't made by VG Builder. Replace what's in it with the design doc?`, 'Replace'))) return;
+    flushGdd();
+    const st = await guard(() => api.gdd.copySet(pid));
+    if (st === undefined) return;
+    state.gddCopy[pid] = st;
+    state.meta = await api.projects.get(pid);
+    renderMain();
+    toast(`The design doc is now copied to ${r.path.split(/[\\/]/).pop()} every time it's saved.`);
+  };
+  const where = c ? (c.scope === 'project'
+    ? 'Inside the project folder, so this setting is kept with the project and teammates\' VG Builder keep the file updated too.'
+    : 'Outside the project folder, so this setting applies on this PC only.') : '';
+  return h('div', { class: 'panel' },
+    h('h3', null, 'Design doc'),
+    h('p', { class: 'muted', style: 'margin-top:0' }, 'Keep an always-up-to-date Markdown copy of the design doc in a file you choose, such as docs/GDD.md in the project or a note in your Obsidian vault. VG Builder rewrites it after every save. It works one way: changes made in that file aren\'t read back.'),
+    c ? h('dl', { class: 'kv' },
+      h('dt', null, 'File'), h('dd', { class: 'mono', title: c.abs }, c.display),
+      h('dt', null, 'Updated'), h('dd', null, c.state === 'edited' ? `Paused${c.at ? ` (last written ${fmtDate(c.at)})` : ''}` : c.at ? fmtDate(c.at) : c.state === 'ok' ? 'Up to date' : 'Not yet: written on the next save')) : null,
+    c ? h('p', { class: 'muted' }, where) : null,
+    c && c.state === 'edited' ? h('div', { class: 'gdd-remote' },
+      h('span', { style: 'flex:1' }, 'The file was changed outside VG Builder since it was last written, so updates are paused to keep those changes. Overwrite it with the design doc, or stop the copy.'),
+      h('button', { class: 'btn small primary', onclick: async () => {
+        const st = await guard(() => api.gdd.copyOverwrite(pid));
+        if (st) { state.gddCopy[pid] = st; renderMain(); toast('Markdown copy updated.'); }
+      } }, 'Overwrite')) : null,
+    c && c.state === 'error' ? h('p', { class: 'pill bad', style: 'display:block;white-space:normal;padding:6px 10px' }, `Couldn't write the file: ${c.message}`) : null,
+    h('div', { class: 'row', style: 'gap:8px;flex-wrap:wrap' },
+      h('button', { class: 'btn' + (c ? '' : ' primary'), style: 'flex:none', onclick: choose }, c ? 'Change file…' : 'Choose file…'),
+      c ? h('button', { class: 'btn', style: 'flex:none', onclick: () => guard(() => api.gdd.copyReveal(pid)) }, 'Show in folder') : null,
+      c ? h('button', { class: 'btn danger', style: 'flex:none', onclick: async () => {
+        if (!(await confirmBox('Stop the Markdown copy', `Stop updating ${c.display}? The file itself is left as it is.`, 'Stop'))) return;
+        await guard(() => api.gdd.copyStop(pid));
+        state.gddCopy[pid] = null;
+        state.meta = await api.projects.get(pid);
+        renderMain();
+      } }, 'Stop copying') : null));
 }
 
 async function removeProject(id) {
@@ -2645,7 +2706,12 @@ function gddStatusText() {
   if (!g || !g.doc) return '';
   const words = g.doc.sections.reduce((n, s) => n + (s.body.match(/\S+/g) || []).length, 0);
   const saved = g.saving ? 'Saving…' : g.dirty ? 'Unsaved changes' : g.savedAt ? `Saved ${new Date(g.savedAt).toLocaleTimeString()}` : '';
-  return `${words.toLocaleString()} words · ${g.doc.sections.length} sections · ${saved}`;
+  const c = state.gddCopy[g.pid];
+  const copy = !c ? ''
+    : c.state === 'edited' ? ' · Markdown copy paused: the file was edited (see Project settings)'
+      : c.state === 'error' ? ` · Markdown copy failed: ${c.message || 'see Project settings'}`
+        : c.at ? ` · Copy: ${c.display.split(/[\\/]/).pop()} updated ${new Date(c.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : ` · Copy: ${c.display.split(/[\\/]/).pop()}`;
+  return `${words.toLocaleString()} words · ${g.doc.sections.length} sections · ${saved}${copy}`;
 }
 function updateGddStatus() {
   const el = $('#gdd-status');

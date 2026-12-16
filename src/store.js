@@ -192,6 +192,8 @@ function normalizeProject(m) {
     external: arr(m.external),
     activity: arr(m.activity),
     fields: cleanFieldDefs(m.fields),
+    // Markdown copy of the design doc inside the project folder (relative path), kept for everyone.
+    gddCopy: typeof m.gddCopy === 'string' && m.gddCopy && !path.isAbsolute(m.gddCopy) && !m.gddCopy.split(/[\\/]/).includes('..') ? str(m.gddCopy, 500) : '',
   };
 }
 
@@ -828,6 +830,16 @@ class Store extends EventEmitter {
       delete this.state.synced[`${id}/${kind}`];
     }
     await Promise.all([this.saveConfig(), this.saveState()]);
+  }
+
+  // The design doc's Markdown copy inside the project ('' to stop). Paths outside the
+  // project are per PC and kept in the app config instead (see main.js).
+  setGddCopyPath(id, rel) {
+    return this.mutate(id, (m) => {
+      const was = m.gddCopy || '';
+      m.gddCopy = rel ? str(rel, 500) : '';
+      if (was !== m.gddCopy) this.log(m, m.gddCopy ? `Design doc copied to ${m.gddCopy} on every save` : 'Stopped the design doc Markdown copy');
+    });
   }
 
   updateProjectInfo(id, patch) {

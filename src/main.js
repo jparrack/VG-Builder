@@ -119,6 +119,54 @@ const backup = require('./backup');
 const { Updater } = require('./updater');
 const obsidian = require('./obsidian');
 const golemLib = require('./golem');
+const gddCopy = require('./gddcopy');
+
+// ---------------------------------------------- design doc Markdown copy
+// Inside the project folder the path is kept with the project (relative, so
+// teammates' copies of VG Builder keep it updated too); outside it, the path is
+// specific to this PC and kept in the app config. The doc used is the one last
+// loaded or saved here, so the copy never re-reads the doc behind the editor's back.
+const copyStatus = new Map(); // id -> { abs, display, scope, state, at, message }
+const copyChoice = new Map(); // id -> path picked in the dialog, waiting for "Use this file"
+const lastDoc = new Map();    // id -> the design doc as last loaded or saved here
+const projEntry = (id) => store.config.projects.find((p) => p.id === id);
+async function copyTarget(id) {
+  const meta = await store.getProject(id);
+  const root = store.rootOf(id);
+  const e = projEntry(id) || {};
+  if (meta.gddCopy) return { abs: resolveInside(root, meta.gddCopy), display: meta.gddCopy, scope: 'project' };
+  if (e.gddCopy) return { abs: e.gddCopy, display: e.gddCopy, scope: 'pc' };
+  return null;
+}
+async function syncGddCopy(id, doc, opts = {}) {
+  const t = await copyTarget(id).catch(() => null);
+  if (!t) {
+    copyStatus.delete(id);
+    send('gdd-copy-status', id, null);
+    return null;
+  }
+  const e = projEntry(id);
+  const prev = copyStatus.get(id);
+  let status;
+  try {
+    if (!doc) status = { ...t, state: 'waiting' };
+    else {
+      const r = await gddCopy.syncCopy(t.abs, doc, (e && e.gddCopyHash) || '', opts);
+      const at = r.written ? new Date().toISOString() : (prev && prev.at) || (e && e.gddCopyAt) || null;
+      if (e && (r.hash !== e.gddCopyHash || (r.written && e.gddCopyAt !== at))) {
+        e.gddCopyHash = r.hash;
+        e.gddCopyAt = at; // last write, kept across restarts
+        await store.saveConfig();
+      }
+      status = { ...t, state: r.state, at };
+    }
+  } catch (err) {
+    status = { ...t, state: 'error', message: err.message };
+  }
+  copyStatus.set(id, status);
+  send('gdd-copy-status', id, status);
+  return status;
+}
 let updater;
 
 const send = (channel, ...args) => win && !win.isDestroyed() && win.webContents.send(channel, ...args);
@@ -278,8 +326,77 @@ const handlers = {
   },
   'projects:root': (id) => store.rootOf(id),
   'assets:scan': (id) => doScan(id),
-  'gdd:get': (id) => store.getGdd(id),
-  'gdd:save': (id, doc) => store.saveGdd(id, doc),
+  'gdd:get': async (id) => {
+    const doc = await store.getGdd(id);
+    lastDoc.set(id, doc);
+    syncGddCopy(id, doc).catch(() => {}); // bring the copy up to date (e.g. after another PC saved)
+    return doc;
+  },
+  'gdd:save': async (id, doc) => {
+    const saved = await store.saveGdd(id, doc);
+    lastDoc.set(id, saved);
+    syncGddCopy(id, saved).catch(() => {});
+    return saved;
+  },
+  'gddCopy:status': async (id) => {
+    if (copyStatus.has(id)) return copyStatus.get(id);
+    const t = await copyTarget(id).catch(() => null);
+    return t ? { ...t, at: (projEntry(id) || {}).gddCopyAt || null } : null; // not synced yet this session
+  },
+  // Pick the file with the save dialog. The path is only used after the page confirms.
+  'gddCopy:choose': async (id) => {
+    const root = store.rootOf(id);
+    const t = await copyTarget(id).catch(() => null);
+    const meta = await store.getProject(id);
+    // VGB_TEST_SAVEPATH (dev self-checks only) stands in for the save dialog.
+    const r = process.env.VGB_TEST_SAVEPATH ? { canceled: false, filePath: process.env.VGB_TEST_SAVEPATH } : await dialog.showSaveDialog(win, {
+      title: 'Keep a Markdown copy of the design doc in…',
+      defaultPath: t ? t.abs : path.join(root, `${meta.name.replace(/[<>:"/\\|?*]+/g, '_')} GDD.md`),
+      filters: [{ name: 'Markdown', extensions: ['md'] }],
+      properties: ['showOverwriteConfirmation'],
+    });
+    if (r.canceled || !r.filePath) return null;
+    copyChoice.set(id, r.filePath);
+    const rel = path.relative(root, r.filePath);
+    return { path: r.filePath, foreign: await gddCopy.isForeignFile(r.filePath), inProject: !!rel && !rel.startsWith('..') && !path.isAbsolute(rel) };
+  },
+  'gddCopy:set': async (id) => {
+    const p = copyChoice.get(id);
+    if (!p) throw new Error('Choose the file again.');
+    copyChoice.delete(id);
+    const root = store.rootOf(id);
+    const rel = path.relative(root, p);
+    const e = projEntry(id);
+    if (rel && !rel.startsWith('..') && !path.isAbsolute(rel)) {
+      await store.setGddCopyPath(id, rel.split(path.sep).join('/'));
+      if (e) e.gddCopy = '';
+    } else {
+      if ((await store.getProject(id)).gddCopy) await store.setGddCopyPath(id, '');
+      if (e) e.gddCopy = p;
+    }
+    if (e) { e.gddCopyHash = ''; e.gddCopyAt = ''; }
+    await store.saveConfig();
+    const doc = lastDoc.has(id) ? lastDoc.get(id) : await store.getGdd(id);
+    return syncGddCopy(id, doc, { force: true });
+  },
+  'gddCopy:stop': async (id) => {
+    if ((await store.getProject(id)).gddCopy) await store.setGddCopyPath(id, '');
+    const e = projEntry(id);
+    if (e) { e.gddCopy = ''; e.gddCopyHash = ''; e.gddCopyAt = ''; }
+    await store.saveConfig();
+    copyStatus.delete(id);
+    return null; // the file itself is left where it is
+  },
+  'gddCopy:overwrite': async (id) => {
+    const doc = lastDoc.has(id) ? lastDoc.get(id) : await store.getGdd(id);
+    return syncGddCopy(id, doc, { force: true });
+  },
+  'gddCopy:reveal': async (id) => {
+    const t = await copyTarget(id);
+    if (!t) throw new Error('No Markdown copy is set up.');
+    if (fs.existsSync(t.abs)) shell.showItemInFolder(t.abs);
+    else throw new Error("The file doesn't exist yet: it's written when the design doc is saved.");
+  },
   'gdd:check': (id) => store.checkGdd(id),
   // Import Obsidian notes: the picker and the reading both happen here, so the
   // page never hands the main process an arbitrary path.
