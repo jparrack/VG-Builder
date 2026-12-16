@@ -155,8 +155,9 @@ input[type=text], input[type=search], input[type=url], input[type=date], input[t
 }
 textarea { resize: vertical; min-height: 64px; }
 input:focus, select:focus, textarea:focus { border-color: var(--accent-line); outline: none; box-shadow: 0 0 0 3px color-mix(in srgb, var(--signal) 22%, transparent); }
-.toolbar select, .toolbar input { width: auto; }
-.toolbar input[type=search] { width: 250px; }
+/* filters never get wider than their usual label, so the toolbar stays on two rows */
+.toolbar select, .toolbar input { width: auto; max-width: 11.5rem; text-overflow: ellipsis; }
+.toolbar input[type=search] { width: 220px; max-width: none; }
 label.field { display: block; margin-bottom: 12px; }
 label.field > span { display: block; font-size: 12px; font-weight: 600; color: var(--muted); margin-bottom: 4px; }
 .check { display: flex; align-items: center; gap: 7px; margin-bottom: 10px; cursor: pointer; }
@@ -249,8 +250,11 @@ table.list tr.selected td:first-child { box-shadow: inset 3px 0 0 var(--signal);
 .bar-row > span:last-child { text-align: right; font: 500 13px var(--display); font-variant-numeric: tabular-nums; }
 .issue { display: flex; gap: 8px; align-items: center; padding: 6px 0; border-bottom: 1px solid var(--row-line); font-size: 12px; cursor: pointer; }
 .issue:hover { color: var(--strong); }
-.activity-item { display: flex; gap: 14px; padding: 7px 0; border-bottom: 1px solid var(--row-line); }
-.activity-item time { color: var(--muted); font-size: 12px; white-space: nowrap; min-width: 140px; font-variant-numeric: tabular-nums; }
+/* activity: who over when in one narrow column, then what changed */
+.activity-item { display: grid; grid-template-columns: var(--activity-meta, 132px) minmax(0, 1fr); gap: 14px; padding: 7px 0; border-bottom: 1px solid var(--row-line); }
+.activity-meta { display: flex; flex-direction: column; min-width: 0; }
+.activity-item time { color: var(--muted); font-size: 12px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+#detail .activity-item { --activity-meta: 104px; gap: 10px; }
 
 pre.credits { background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-l); padding: 16px 18px; white-space: pre-wrap; font: 12px/1.6 var(--mono); }
 
@@ -423,7 +427,7 @@ table.list tr:focus-visible { outline: 2px solid var(--accent-line); outline-off
 table.list th { white-space: nowrap; }
 
 /* who did what */
-.activity-who { flex: none; width: 130px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.activity-who { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .activity-who.muted { font-weight: 400; }
 .activity-what { flex: 1; min-width: 0; }
 .history-item { padding: 6px 0; border-bottom: 1px solid var(--row-line); font-size: 12px; }
@@ -463,3 +467,14 @@ table.list th { white-space: nowrap; }
 .overdue { color: var(--warn); }
 .work-done { margin-top: 12px; }
 .work-done summary { cursor: pointer; color: var(--muted); font-size: 12px; }
+
+/* installed engines: the same column widths in every group */
+table.installed-table { table-layout: fixed; }
+table.installed-table col.col-name { width: 26%; }
+table.installed-table col.col-version { width: 11%; }
+table.installed-table col.col-via { width: 15%; }
+table.installed-table col.col-actions { width: 290px; }
+table.installed-table td { overflow: hidden; text-overflow: ellipsis; }
+
+/* credits, formatted */
+.credits-preview { background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-l); padding: 6px 22px 14px; max-width: 900px; }

@@ -36,6 +36,8 @@ const ORIGINS = {
   commissioned: 'Commissioned',
   generated: 'AI / procedurally generated',
 };
+// One-word origins for the list view (full text on hover).
+const ORIGIN_SHORT = { original: 'Original', purchased: 'Purchased', free: 'Free', licensed: 'Licensed', commissioned: 'Commissioned', generated: 'Generated' };
 const THIRD_PARTY = new Set(['purchased', 'free', 'licensed', 'commissioned', 'generated']);
 const TOOL_CATEGORIES = ['Engine', '3D / DCC', 'Texturing', '2D / Art', 'Animation', 'Audio', 'Audio middleware', 'Level design', 'IDE', 'Language', 'Version control', 'Plugin', 'Library', 'Service', 'Other'];
 const LICENSE_SUGGESTIONS = ['Commercial', 'Subscription', 'Free', 'Open source (MIT)', 'Open source (GPL)', 'Open source (Apache 2.0)', 'CC0', 'CC BY 4.0', 'CC BY-SA 4.0', 'Royalty-free', 'Marketplace standard license', 'Personal / educational'];
@@ -684,12 +686,28 @@ function fmtChange(c) {
   return `${label}: ${fmt(c.from)} → ${fmt(c.to)}`;
 }
 
+// "Today 17:35", "Yesterday 09:02", "14 Dec 21:05", "14 Dec 2025": short enough
+// for a narrow column; the full date and time are on hover.
+function fmtWhen(t) {
+  if (!t) return '';
+  const d = new Date(t);
+  const now = new Date();
+  const time = d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
+  const day = (x) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+  const diff = Math.round((day(now) - day(d)) / 864e5);
+  if (diff === 0) return `Today ${time}`;
+  if (diff === 1) return `Yesterday ${time}`;
+  const date = d.toLocaleDateString(undefined, { day: 'numeric', month: 'short', ...(d.getFullYear() === now.getFullYear() ? {} : { year: 'numeric' }) });
+  return d.getFullYear() === now.getFullYear() ? `${date} ${time}` : date;
+}
+
 function activityRow(a, opts = {}) {
   return h('div', { class: 'activity-item' },
-    h('time', null, fmtDate(a.at)),
-    a.by ? h('span', { class: 'activity-who' }, a.by)
-      : a.sys ? h('span', { class: 'activity-who muted' }, 'VG Builder')
-        : h('span', { class: 'activity-who muted', title: 'Who made this change wasn\'t recorded: it happened before VG Builder kept names.' }, '—'),
+    h('div', { class: 'activity-meta' },
+      a.by ? h('span', { class: 'activity-who' }, a.by)
+        : a.sys ? h('span', { class: 'activity-who muted' }, 'VG Builder')
+          : h('span', { class: 'activity-who muted', title: 'Who made this change wasn\'t recorded: it happened before VG Builder kept names.' }, '—'),
+      h('time', { title: fmtDate(a.at) }, fmtWhen(a.at))),
     h('span', { class: 'activity-what' }, opts.short && a.changes ? '' : a.text,
       a.changes ? h('span', { class: opts.short ? '' : 'muted' }, `${opts.short ? '' : ': '}${a.changes.map(fmtChange).join('; ')}`) : null,
       a.more ? h('span', { class: 'muted' }, ` (and ${a.more} more not listed)`) : null));
@@ -987,7 +1005,7 @@ function appSettingsDialog() {
     wide: true,
     body: h('div', null,
       h('div', { class: 'pref-group first' }, 'You'),
-      pref('Your name', 'Shown on the changes you make, so your team can see who did what. Each PC sets its own.',
+      pref('Your name', `Shown on the changes you make, so your team can see who did what. Each PC sets its own. Leave it empty to use your Windows name${state.appInfo && state.appInfo.defaultUserName ? ` (${state.appInfo.defaultUserName})` : ''}.`,
         h('input', { type: 'text', style: 'max-width:320px', value: (state.prefs && state.prefs.userName) || '', placeholder: (state.appInfo && state.appInfo.defaultUserName) || 'Your name', onchange: async (e) => {
           const saved = await guard(() => api.prefs.set({ userName: e.target.value }));
           if (saved) {
@@ -1272,7 +1290,8 @@ function viewInstalledPage() {
       : !items.length ? h('div', { class: 'empty' }, q ? 'Nothing matches the filter.' : 'No game engines or known tools found. Use "Add manually" for anything in a custom location.')
       : Object.entries(groups).map(([cat, list]) => h('div', { class: 'panel' },
         h('h3', null, `${cat} (${list.length})`),
-        h('table', { class: 'list' },
+        h('table', { class: 'list installed-table' },
+          h('colgroup', null, ['name', 'version', 'via', 'location', 'actions'].map((c) => h('col', { class: `col-${c}` }))),
           h('thead', null, h('tr', null, ['Name', 'Version', 'Found via', 'Location', ''].map((c) => h('th', null, c)))),
           h('tbody', null, list.map(row))))),
     searchPanel);
@@ -1525,7 +1544,7 @@ function viewOverview() {
         h('div', { class: 'panel' }, h('h3', null, 'Status of tracked assets'),
           Object.entries(byStatus).sort((a, b) => b[1] - a[1]).map(([s, n]) =>
             h('div', { class: 'bar-row', style: 'cursor:pointer', onclick: () => goAssets({ status: s || '-' }) },
-              h('span', null, STATUSES[s] ? STATUSES[s].label : s), h('div', { class: 'bar' }, h('div', { style: `width:${(n / stMax) * 100}%;background:${(STATUSES[s] || STATUSES['']).color}` })), h('span', { class: 'muted' }, n))),
+              h('span', null, STATUSES[s] ? STATUSES[s].label : s), h('div', { class: 'bar' }, h('div', { style: `width:${(n / stMax) * 100}%;background:${s ? (STATUSES[s] || STATUSES['']).color : 'var(--hover-line)'}` })), h('span', { class: 'muted' }, n))),
           tracked.length ? null : h('div', { class: 'muted' }, 'Select assets in the Assets tab to set their status, tags and source.'))),
       h('div', null,
         h('div', { class: 'panel', id: 'issues-panel' }, h('h3', null, 'Issues'),
@@ -1792,9 +1811,9 @@ function viewAssets() {
           h('td', null, h('div', { class: 'name-cell' }, statusDot(m), h('span', null, it.name), flags(it))),
           h('td', { class: 'muted ellipsis', style: 'max-width:240px' }, dir),
           h('td', { class: 'nowrap', title: (CATEGORIES[it.category] || CATEGORIES.other).label }, (CATEGORIES[it.category] || CATEGORIES.other).short),
-          h('td', null, m.status ? (STATUSES[m.status] || { label: m.status }).label : ''),
+          h('td', { class: 'nowrap', title: m.status ? (STATUSES[m.status] || { label: m.status }).label : null }, m.status ? STATUS_SHORT[m.status] || (STATUSES[m.status] || { label: m.status }).label : ''),
           h('td', { class: 'nowrap' }, m.assignee || ''),
-          h('td', null, m.origin ? ORIGINS[m.origin] : ''),
+          h('td', { class: 'nowrap', title: m.origin ? ORIGINS[m.origin] : null }, m.origin ? ORIGIN_SHORT[m.origin] || ORIGINS[m.origin] : ''),
           h('td', null, (m.tags || []).map((t) => h('span', { class: 'chip' }, t))),
           fieldDefs().map((f) => h('td', { class: 'nowrap ellipsis', style: 'max-width:180px' }, fmtCustom(f, (m.custom || {})[f.id]))),
           h('td', { class: 'muted nowrap' }, it.kind === 'file' ? fmtSize(it.size) : ''),
@@ -1922,7 +1941,7 @@ function singleDetail(item) {
 function assigneeControl(value, onSet) {
   const batch = value == null;
   const input = h('input', { type: 'text', 'data-fk': 'assignee', list: 'dl-people', value: value || '',
-    placeholder: batch ? 'Type a name, then press Enter or Tab' : 'Nobody', onchange: (e) => {
+    placeholder: batch ? 'Name, then Enter' : 'Nobody', onchange: (e) => {
       const v = e.target.value.trim();
       if (batch ? v : v !== value) onSet(v);
     } });
@@ -2308,6 +2327,7 @@ function releaseCheckPanel() {
       c.count ? h('button', { class: 'linklike', onclick: () => show(c) }, 'Show') : null)));
 }
 
+state.creditsView = uiPref('creditsView', 'preview') === 'markdown' ? 'markdown' : 'preview';
 function viewCredits() {
   const md = creditsMarkdown();
   const slug = state.meta.name.replace(/[^\w-]+/g, '_');
@@ -2324,7 +2344,13 @@ function viewCredits() {
         h('button', { class: 'btn', onclick: () => save(`CREDITS_${slug}.md`, md) }, 'Export .md'),
         h('button', { class: 'btn', onclick: () => save(`${slug}_assets.csv`, assetsCsv()) }, 'Assets .csv'),
         h('button', { class: 'btn', onclick: () => save(`${slug}_tools.csv`, toolsCsv()) }, 'Tools .csv'))),
-    h('pre', { class: 'credits' }, md),
+    h('div', { class: 'segmented', role: 'group', 'aria-label': 'Credits view', style: 'margin-bottom:10px' }, [['preview', 'Preview'], ['markdown', 'Markdown']].map(([v, label]) =>
+      h('button', { type: 'button', 'aria-pressed': String(state.creditsView === v), onclick: () => {
+        state.creditsView = v;
+        setUiPref('creditsView', v);
+        renderMain();
+      } }, label))),
+    state.creditsView === 'markdown' ? h('pre', { class: 'credits' }, md) : h('div', { class: 'credits-preview md' }, renderMarkdown(md)),
   ];
 }
 

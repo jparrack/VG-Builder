@@ -57,40 +57,34 @@ Tell users when a newer version is on GitHub, and make updating one click.
 
 ## 3. Medium priority
 
-- **Filters:** add a "Clear filters" button and show which filters are
-  active, for example by highlighting changed dropdowns and showing a count.
-  Arriving from an Overview link with a filter set currently looks like
-  assets have vanished.
-- **Batch "Set author" / "Set license":** these apply only on Enter, and
-  typing then clicking away silently drops the value. Apply on change, or add
-  an Apply button.
-- **Discoverability:**
-  - Show the multi-select hint before anything is selected.
-  - Tell users that double-click opens the file.
-  - Add a keyboard shortcut list (Ctrl+F, F5, Ctrl+A, Esc), for example a
-    "?" button or a section in App settings.
-- ~~**Design doc editor:**~~ done in 0.4.0. Tab moves focus normally and
-  Ctrl+] / Ctrl+[ indent. Each section keeps its own undo/redo history
-  across section switches. The preview no longer repeats the title.
-- **Notices:**
-  - "Saved C:\…\file.md" disappears after 2.5 s with no way to open it. Add
-    "Show in folder" to save notices and keep them longer.
-  - Notices could also carry an Undo action (see Undo above).
+Done in 0.4.1–0.4.2: "Clear filters" with active filters outlined; batch
+"Set author / license" apply on Enter or leaving the field; the multi-select
+and double-click hints; a keyboard shortcut list (? key); Design Doc editor
+fixes; "Show in folder" on save notices. Still open:
+
+- Notices could carry an Undo action for single-asset edits too (batch edits
+  have one).
 
 ## 4. Polish
 
-- Grid/List button is labelled with the other view. Make it a two-option
-  switch like Write/Preview.
-- Status in the grid is a coloured dot only, with the name on hover. Add a
-  shape or text so it doesn't rely on colour alone.
-- "Source" means three things: an asset's origin, a tool's
-  "Auto-detected/Added manually", and "Source URL". Rename one or two, for
-  example "Origin" for assets.
+Done: Grid/List two-option switch; status shown as a word, not colour alone;
+"Origin" for assets and "How added" for tools; the visual review of every
+screen in both themes (December 2026 UX pass after 0.7.1), which fixed:
+
+- the asset toolbar wrapping to three rows with the detail pane open;
+- List view Status/Origin wrapping (short labels, full text on hover);
+- Activity layout (who over a short time, change text gets the width);
+- raw Markdown on Credits (now formatted, with a Markdown switch);
+- Installed engines columns not lining up between groups;
+- the batch "Assign to" placeholder being cut off;
+- a near-black "No status" bar in the light theme;
+- "Your name" not saying that empty means the Windows name.
+
+Still open:
+
 - Make the detail pane (348 px) resizable.
-- Visually review the screens not yet checked since the redesign: Tools,
-  Credits & Licenses, Activity, Project settings, Installed engines & tools,
-  the welcome screen, and the manual-tool and external-asset dialogs. Check
-  both themes.
+- List view with several custom fields and the detail pane open scrolls
+  sideways; a sticky Name column would help.
 
 ## 5. Shared storage and backups: follow-ups
 
