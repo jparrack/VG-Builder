@@ -37,7 +37,15 @@ async function projectEngine(id) {
   const projFile = re ? scan.files.find((f) => re.test(f.rel)) : null;
   const projPath = projFile ? path.join(root, projFile.rel) : null;
   const same = installedView().items.filter((i) => i.name.toLowerCase() === eng.name.toLowerCase());
-  const match = eng.version ? same.find((i) => versionMatches(eng.version, i.version)) : same[0];
+  // A Godot project that GOLEM knows opens with the version GOLEM assigned to it.
+  const isGodot = eng.name === 'Godot Engine';
+  const golem = isGodot ? await golemLib.readGolem().catch(() => null) : null;
+  const gp = golemLib.findProject(golem, root);
+  const golemEngine = gp && gp.godotVersion ? golemLib.engineForTag(golem, gp.godotVersion) : null;
+  const version = gp && gp.godotVersion ? golemLib.splitTag(gp.godotVersion).version : eng.version;
+  const sameExe = (i) => i.exe && golemEngine && i.exe.toLowerCase() === golemEngine.exe.toLowerCase();
+  const match = golemEngine ? (same.find(sameExe) || { name: eng.name, version: golemEngine.version, exe: golemEngine.exe, path: path.dirname(golemEngine.exe) })
+    : version ? same.find((i) => versionMatches(version, i.version)) : same[0];
   let launch = null;
   if (match) {
     const p = match.path || '';
@@ -57,7 +65,9 @@ async function projectEngine(id) {
     launch,
     info: {
       name: eng.name,
-      version: eng.version || '',
+      version: version || '',
+      // GOLEM: found on this PC; can open the project; already lists it; the version it assigned.
+      golem: isGodot && golem && golem.found ? { canOpen: !!golem.exe, inGolem: !!gp, assigned: gp ? gp.godotVersion : '' } : null,
       from: eng.evidence || '',
       installed: !!match,
       installedVersion: match ? match.version || '' : '',
@@ -108,6 +118,7 @@ const installer = require('./installer');
 const backup = require('./backup');
 const { Updater } = require('./updater');
 const obsidian = require('./obsidian');
+const golemLib = require('./golem');
 let updater;
 
 const send = (channel, ...args) => win && !win.isDestroyed() && win.webContents.send(channel, ...args);
@@ -336,6 +347,26 @@ const handlers = {
     return !!(st && st.isDirectory());
   },
   'projects:engine': (id) => projectEngine(id).then((e) => e && e.info),
+  // Open the project in GOLEM (GodotHub) with its documented CLI: `godothub open <path>`.
+  // A project GOLEM doesn't list yet is added (--add), which GOLEM itself does.
+  'projects:openInGolem': async (id) => {
+    const golem = await golemLib.readGolem();
+    if (!golem.exe) throw new Error("GOLEM isn't installed on this PC.");
+    const root = store.rootOf(id);
+    const args = ['open', root, ...(golemLib.findProject(golem, root) ? [] : ['--add'])];
+    await new Promise((resolve, reject) => {
+      const child = require('node:child_process').spawn(golem.exe, args, { detached: true, stdio: 'ignore', cwd: path.dirname(golem.exe) });
+      child.once('spawn', () => { child.unref(); resolve(); });
+      child.once('error', (err) => reject(new Error(`Couldn't start GOLEM: ${err.message}`)));
+    });
+  },
+  // GOLEM's projects that aren't VG Builder projects yet (for "Add project").
+  'golem:projects': async () => {
+    const golem = await golemLib.readGolem();
+    const have = new Set(store.config.projects.map((p) => path.resolve(p.root).toLowerCase()));
+    return golem.projects.filter((p) => !p.missing && !have.has(path.resolve(p.path).toLowerCase()))
+      .map((p) => ({ name: p.name, path: p.path, godotVersion: p.godotVersion, workspace: p.workspace }));
+  },
   'projects:launchEngine': async (id) => {
     const e = await projectEngine(id);
     if (!e || !e.launch) throw new Error('No installed engine to open this project with.');

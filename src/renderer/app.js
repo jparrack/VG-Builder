@@ -1285,7 +1285,7 @@ function viewInstalledPage() {
 
   const content = h('div', { class: 'content' },
     h('p', { class: 'muted', style: 'margin-top:0' },
-      'Looks in installed programs, the Epic Games Launcher, Unity Hub, Steam libraries and common folders for portable engines (e.g. Godot). Missing something? Use "Add manually" to point at its program or folder. Nothing is changed or uploaded.',
+      'Looks in installed programs, the Epic Games Launcher, Unity Hub, GOLEM (GodotHub), Steam libraries and common folders for portable engines (e.g. Godot). Missing something? Use "Add manually" to point at its program or folder. Nothing is changed or uploaded.',
       project ? ` "+ Project" puts a tool into ${state.meta.name}.` : ''),
     !scanned ? h('div', { class: 'empty' }, state.installedScanning ? 'Scanning this PC…' : h('button', { class: 'btn primary', onclick: scanInstalled }, 'Scan this PC'))
       : !items.length ? h('div', { class: 'empty' }, q ? 'Nothing matches the filter.' : 'No game engines or known tools found. Use "Add manually" for anything in a custom location.')
@@ -1477,9 +1477,16 @@ function engineBanner() {
   if (!i) return null;
   const v = i.version ? ` ${i.version}` : '';
   const short = i.name.replace(/ Engine$/, '');
+  // GOLEM (GodotHub): say where the version comes from, and offer to open the project there.
+  const g = i.golem;
+  const fromGolem = g && g.assigned ? ', set in GOLEM' : '';
+  const golemBtn = g && g.canOpen ? h('button', { class: 'btn', title: g.inGolem ? 'Open this project in GOLEM' : 'Add this project to GOLEM and open it there', onclick: async () => {
+    if ((await guard(() => api.projects.openInGolem(state.pid))) !== undefined) toast(g.inGolem ? `Opening ${state.meta.name} in GOLEM…` : `Adding ${state.meta.name} to GOLEM…`);
+  } }, 'Open in GOLEM') : null;
   if (i.installed) {
     return h('div', { class: 'engine-banner' },
-      h('span', { style: 'flex:1' }, `This project uses ${i.name}${v}`, i.installedVersion && i.installedVersion !== i.version ? ` (installed: ${i.installedVersion})` : '', '.'),
+      h('span', { style: 'flex:1' }, `This project uses ${i.name}${v}${fromGolem}`, i.installedVersion && i.installedVersion !== i.version ? ` (installed: ${i.installedVersion})` : '', '.'),
+      golemBtn,
       i.canLaunch
         ? h('button', { class: 'btn primary', onclick: async () => {
           if (await guard(() => api.projects.launchEngine(state.pid))) toast(`Opening ${state.meta.name} in ${short}…`);
@@ -1487,7 +1494,8 @@ function engineBanner() {
         : h('span', { class: 'muted' }, `VG Builder can't find the ${short} program to open it with.`));
   }
   return h('div', { class: 'engine-banner warn' },
-    h('span', { style: 'flex:1' }, `This project uses ${i.name}${v}, which isn't installed on this PC.`, i.otherVersions.length ? ` Installed: ${i.otherVersions.join(', ')}.` : ''),
+    h('span', { style: 'flex:1' }, `This project uses ${i.name}${v}${fromGolem}, which isn't installed on this PC.`, i.otherVersions.length ? ` Installed: ${i.otherVersions.join(', ')}.` : '', g && g.canOpen ? ' GOLEM can download it.' : ''),
+    golemBtn,
     h('button', { class: 'btn', onclick: () => { state.page = 'installed'; render(); } }, 'Installed engines & tools'));
 }
 
@@ -2504,8 +2512,20 @@ async function addProjectDialog(preset) {
     pick.dispatchEvent(new Event('input')); // clears a "choose the folder" error
     if (!name.value) name.value = p.split(/[\\/]/).filter(Boolean).pop();
   } }, 'Choose folder…');
+  // Godot projects listed in GOLEM (GodotHub) that aren't VG Builder projects yet.
+  const golemProjects = preset ? [] : (await api.projects.golemProjects().catch(() => [])) || [];
+  const golemPicks = golemProjects.length ? h('div', { class: 'golem-picks' }, golemProjects.slice(0, 12).map((p) =>
+    h('button', { type: 'button', class: 'btn small', title: p.path, onclick: (e) => {
+      root = p.path;
+      rootLabel.textContent = p.path;
+      name.value = p.name;
+      engine.value = 'Godot';
+      pick.dispatchEvent(new Event('input'));
+      for (const b of e.currentTarget.parentNode.children) b.setAttribute('aria-pressed', String(b === e.currentTarget));
+    } }, p.name, p.godotVersion ? h('span', { class: 'muted' }, ` ${p.godotVersion}`) : null))) : null;
   const body = h('div', null,
     field('Project folder', h('div', { class: 'row' }, h('div', { style: 'flex:3;min-width:0' }, rootLabel), h('div', { style: 'flex:none' }, pick))),
+    golemPicks ? field('Or pick a project from GOLEM', golemPicks) : null,
     link ? field('Use a project from the shared folder?', link) : null,
     field('Name', name), field('Engine', engine), field('Description', desc),
     h('p', { class: 'muted' }, 'The engine and tools are detected automatically after the first scan. If the folder already contains VG Builder data, it is picked up.'));

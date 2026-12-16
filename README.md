@@ -44,6 +44,11 @@ A Windows desktop app that tracks the **assets** and the **tools** used in your 
 
   Each tool in a project's Tools tab shows whether that exact version is installed on this PC, and the Overview flags a project engine version the PC doesn't have.
 - **Engine check**: the Overview shows which engine and version the project uses (from its `.uproject`, `project.godot` or `ProjectVersion.txt`), whether that version is installed, and an **Open in …** button that opens the project in it.
+- **GOLEM (GodotHub) integration**: if [GOLEM](https://github.com/Rykode/Golem) is installed, VG Builder reads (never changes) its engine list, projects and scan folders.
+  - Its Godot versions appear on Installed engines & tools ("via GOLEM", with exact program paths; .NET builds kept apart as `-mono`), and its engine scan folders are searched too.
+  - A Godot project that GOLEM lists uses the version GOLEM assigned to it in the engine check ("set in GOLEM"), and opens with that exact Godot.
+  - **Open in GOLEM** on the Overview runs `godothub open <project>` (adding the project to GOLEM first if it isn't listed).
+  - **Add project** offers GOLEM's projects that aren't in VG Builder yet, one click each.
 - **Drag and drop**: drop a game folder onto the window to add it as a project. A folder that is already a project just opens.
 - **Filters**: active filters are outlined, and **Clear filters** shows everything again. Batch **Set author / Set license** apply on Enter or when you leave the field.
 - **Status in words**: asset tiles show the status as a word (WIP, Approved…) as well as a colour. Grid / List is a two-way switch.

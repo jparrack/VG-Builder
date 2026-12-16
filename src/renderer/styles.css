@@ -497,3 +497,7 @@ table.installed-table td { overflow: hidden; text-overflow: ellipsis; }
 .import-list li { padding: 3px 0; }
 .import-list li span:first-child { margin-right: 10px; }
 .import-notes { margin: 8px 0 0; padding-left: 18px; font-size: 12px; }
+
+/* GOLEM projects offered in "Add project" */
+.golem-picks { display: flex; flex-wrap: wrap; gap: 6px; }
+.golem-picks .btn[aria-pressed="true"] { border-color: var(--accent-line); box-shadow: inset 0 0 0 1px var(--accent-line); }

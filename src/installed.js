@@ -7,6 +7,7 @@ const fsp = require('node:fs').promises;
 const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
+const golemLib = require('./golem');
 
 // [pattern on display name, canonical name, category]. Canonical names match
 // the names project detection uses, so the two can be compared.
@@ -228,7 +229,8 @@ const VERSIONISH = /^\d+(?:\.\d+)+\w*$/;
 
 // Turn one executable into a tool entry, or null if it isn't one we know.
 function identifyExe(dir, file) {
-  if (/_console\.exe$/i.test(file) || /^(?:Uninstall|unins\d*)/i.test(file)) return null;
+  // Not the engine itself: console wrappers, installers, and Godot launchers/managers (e.g. GodotHub-1.6.7-setup.exe).
+  if (/_console\.exe$/i.test(file) || /^(?:Uninstall|unins\d*)/i.test(file) || /(setup|install|updater)/i.test(file) || /^godot[\s_-]*(hub|launcher|manager|version)/i.test(file)) return null;
   for (const [re, name, category] of PORTABLE) {
     const m = file.match(re);
     if (!m) continue;
@@ -238,6 +240,7 @@ function identifyExe(dir, file) {
       item.path = path.dirname(dir);
       if (VERSIONISH.test(path.basename(item.path))) item.version = path.basename(item.path);
     }
+    if (name === 'Godot Engine' && item.version && /[_-]mono[_.-]/i.test(file)) item.version += '-mono';
     if (name === 'Blender' && !item.version) item.version = (path.basename(dir).match(/(\d+\.\d+(?:\.\d+)?)/) || [])[1] || '';
     return item;
   }
@@ -334,10 +337,29 @@ function defaultEnv() {
   };
 }
 
+// Engines GOLEM has installed, with their exact program paths.
+async function fromGolem(golem) {
+  if (!golem) return [];
+  return golem.engines.map((e) => ({
+    name: 'Godot Engine',
+    category: 'Engine',
+    version: e.mono ? `${e.version}-mono` : e.version, // .NET builds are separate installs
+    path: path.dirname(e.exe),
+    exe: e.exe,
+    source: 'GOLEM',
+    detail: [e.name, e.mono ? '.NET (C#) build' : ''].filter(Boolean).join(', '),
+  }));
+}
+
 async function detectInstalled(overrides = {}) {
   if (process.platform !== 'win32' && !overrides.regQuery) return [];
   const env = { ...defaultEnv(), ...overrides };
-  const parts = await Promise.all([fromUninstallRegistry(env), fromUnreal(env), fromUnityHub(env), fromSteam(env), fromPortable(env)].map((p) => p.catch(() => [])));
+  // GOLEM (GodotHub): its engines, and its engine scan folders as extra search folders.
+  // A fake environment (tests) only sees GOLEM data when it brings its own.
+  const golem = overrides.golemPaths ? await golemLib.readGolem(overrides.golemPaths).catch(() => null)
+    : overrides.regQuery ? null : await golemLib.readGolem().catch(() => null);
+  if (golem && golem.versionScanDirs.length) env.extraRoots = [...(env.extraRoots || []), ...golem.versionScanDirs];
+  const parts = await Promise.all([fromUninstallRegistry(env), fromUnreal(env), fromUnityHub(env), fromSteam(env), fromGolem(golem), fromPortable(env)].map((p) => p.catch(() => [])));
   const all = parts.flat();
   await addUnrealVersions(all);
   return sortItems(dedupe(all));

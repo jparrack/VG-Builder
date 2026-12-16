@@ -17,6 +17,8 @@ contextBridge.exposeInMainWorld('vg', {
     root: (id) => call('projects:root', id),
     engine: (id) => call('projects:engine', id),
     launchEngine: (id) => call('projects:launchEngine', id),
+    openInGolem: (id) => call('projects:openInGolem', id),
+    golemProjects: () => call('golem:projects'),
   },
   assets: {
     scan: (id) => call('assets:scan', id),
