@@ -21,6 +21,8 @@
   --ok: #5cc98a;
   --warn: #f08a4b;
   --bad: #ef6461;
+  --danger-fill: #c93c38;  /* filled destructive button; white text on it */
+  --danger-fill-hover: #d84a46;
   --input: #171c1b;
   --hover-line: #4a5551;
   --btn-hover: #313a38;
@@ -71,6 +73,8 @@
     --ok: #1f7a4a;
     --warn: #b4531a;
     --bad: #c0352f;
+    --danger-fill: #b83029;
+    --danger-fill-hover: #a12823;
     --input: #ffffff;
     --hover-line: #a9b4ad;
     --btn-hover: #e8ece8;
@@ -153,6 +157,9 @@ body.resizing-detail, body.resizing-detail * { cursor: col-resize !important; us
 .btn.primary { background: var(--signal); border-color: var(--signal); color: var(--on-signal); font-weight: 600; }
 .btn.primary:hover { background: var(--signal-hover); border-color: var(--signal-hover); }
 .btn.danger { color: var(--bad); }
+/* The confirming button of a destructive action (Delete, Remove, Stop): red, not yellow. */
+.btn.primary.danger { background: var(--danger-fill); border-color: var(--danger-fill); color: #fff; }
+.btn.primary.danger:hover { background: var(--danger-fill-hover); border-color: var(--danger-fill-hover); }
 .btn.small { padding: 3px 9px; font-size: 12px; }
 .btn.icon { padding: 2px 7px; }
 .btn:disabled { opacity: .5; cursor: default; }
