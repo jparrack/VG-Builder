@@ -61,6 +61,18 @@ const backup = require('../src/backup');
   const names = m.activity.filter((e) => e.assets && e.assets.includes('f:hero.png') && e.by).map((e) => e.by);
   assert.deepEqual(names.slice(0, 2), ['Alex', 'Sam'], 'the shared log keeps who made each PC\'s edit');
 
+  // --- Claims: each PC writes its own file in the share; everyone sees all.
+  pcA.pcLabel = 'PC-A';
+  pcB.pcLabel = 'PC-B';
+  await pcA.setClaims(id, ['f:hero.png'], 60);
+  let seenByB = await pcB.listClaims(id);
+  assert.deepEqual(seenByB.map((c) => [c.by, c.mine]), [['Alex', false]], 'B sees A\'s claim under A\'s name');
+  await pcB.setClaims(id, ['f:hero.png'], 30);
+  const both = await pcA.listClaims(id);
+  assert.deepEqual(both.map((c) => c.by).sort(), ['Alex', 'Sam'], 'two people can claim the same asset; nothing is overwritten');
+  const claimFiles = fs.readdirSync(path.join(share, SHARED_DIR, 'projects', id, 'claims')).sort();
+  assert.deepEqual(claimFiles.map((f) => f.split('-').slice(0, 2).join('-')), ['PC-A', 'PC-B'], 'one file per PC');
+
   // --- Shared tool library is merged across PCs.
   await pcA.upsertTools(id, [{ name: 'Blender', category: '3D / DCC', license: 'GPL' }]);
   await pcA.flushQueues();
@@ -79,6 +91,14 @@ const backup = require('../src/backup');
   await pcA.poll();
   assert.equal(pcA.storageStatus().pending, 0, 'pending edit uploaded');
   assert.equal((await pcB.getProject(id)).assets['hero.png'].notes, 'written offline');
+  // A claim made offline reaches the share when it's back.
+  offline();
+  await pcA.setClaims(id, ['f:hero.png'], 0);
+  assert.deepEqual((await pcA.listClaims(id)).map((c) => c.by), [], 'offline: only this PC\'s own claims are known');
+  online();
+  seenByB = await pcA.listClaims(id).then(() => pcB.listClaims(id));
+  assert.deepEqual(seenByB.map((c) => c.by), ['Sam'], 'A\'s release reached the share');
+  await pcB.setClaims(id, ['f:hero.png'], 0);
 
   // --- Conflict: A edits offline while B edits the shared copy.
   offline();

@@ -165,12 +165,19 @@ Git merges cleanly. Asset metadata keeps the re-read-before-write approach.
      the same person within 2 minutes merge. The log keeps 2,000 entries.
    - Each asset's details end with a History section. Entries from before
      names were kept show "—".
-2. **Coordinate work.**
-   - A built-in "Assigned to", a "My work" view, and an "Assigned to me"
-     filter.
-   - "I'm working on this" claims: a soft lock that expires, shown on the
-     tile, with a warning before someone else edits. Files are never locked.
-   - Tasks linked to assets (section 7) become assignable.
+2. ~~**Coordinate work.**~~ done, except tasks.
+   - Built-in "Assigned to" asset field (history, batch with undo, tile
+     badge, List column, CSV), an "Assigned to" filter, and a "My work" tab
+     (open assignments sorted by a "Due" date field, your claims, the team's
+     claims). A custom "Assigned to"/"Assignee"/"Owner" field can be moved
+     into the built-in one.
+   - "I'm working on this" claims, 1 hour to 1 week, in
+     `.vgbuilder/claims/<PC>-<user>.json` (one writer per file; copied to the
+     share). A one-time warning before editing someone else's claimed asset.
+     The renderer refreshes claims every 30 seconds.
+   - Still to do: tasks linked to assets (section 7), then make them
+     assignable. Optional: show the claim's time left on tiles; a toolbar
+     that stays on two rows with the detail pane open.
 3. **Talk about assets.**
    - Comment threads on assets and design doc sections, with @mentions.
    - Review workflow: request review from a person, then Approve or Request

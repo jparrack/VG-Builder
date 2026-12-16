@@ -27,6 +27,11 @@ contextBridge.exposeInMainWorld('vg', {
   },
   fields: {
     set: (id, defs) => call('fields:set', id, defs),
+    adoptAssignee: (id, fieldId) => call('fields:adoptAssignee', id, fieldId),
+  },
+  claims: {
+    list: (id) => call('claims:list', id),
+    set: (id, refs, minutes) => call('claims:set', id, refs, minutes),
   },
   gdd: {
     get: (id) => call('gdd:get', id),

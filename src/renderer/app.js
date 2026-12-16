@@ -46,6 +46,7 @@ const VIDEO_EXTS = new Set(['.mp4', '.webm', '.ogv', '.mov']);
 const PAGE = 300;
 
 // ---------------------------------------------------------------------- state
+const emptyFilters = () => ({ q: '', cat: '', status: '', origin: '', tag: '', only: '', who: '' });
 const state = {
   projects: [],
   pid: null,
@@ -53,7 +54,7 @@ const state = {
   scan: null,
   scanning: false,
   view: 'overview',
-  filters: { q: '', cat: '', status: '', origin: '', tag: '', only: '' },
+  filters: emptyFilters(),
   layout: 'grid',
   limit: PAGE,
   selected: new Set(),
@@ -68,6 +69,8 @@ const state = {
   prefs: null, // { theme: 'system'|'dark'|'light', zoom }
   storage: null, // storage + backup status from the main process
   undo: [], // batch edits that can be undone: { pid, snap, label }
+  claims: [], // everyone's "working on this" claims on the open project
+  claimOk: new Set(), // claims the user chose to edit past, this session
 };
 
 // -------------------------------------------------------------------- helpers
@@ -231,7 +234,7 @@ state.showNonArt = uiPref('showNonArt', false) === true;
 function nonArtHidden() {
   const f = state.filters;
   // Any search or filter shows them, so a filtered count is never short.
-  return !state.showNonArt && !f.q.trim() && !f.cat && !f.only && !f.status && !f.origin && !f.tag;
+  return !state.showNonArt && !f.q.trim() && !f.cat && !f.only && !f.status && !f.origin && !f.tag && !f.who;
 }
 
 function sortAssets(items) {
@@ -284,6 +287,7 @@ function filteredItems() {
     if (f.status && (m.status || '') !== (f.status === '-' ? '' : f.status)) return false;
     if (f.origin === 'thirdparty' ? !THIRD_PARTY.has(m.origin) : f.origin && (m.origin || '') !== (f.origin === '-' ? '' : f.origin)) return false;
     if (f.tag && !(m.tags || []).includes(f.tag)) return false;
+    if (f.who && !matchesWho(it, m, f.who)) return false;
     if (f.only === 'tracked' && !Object.keys(m).length) return false;
     if (f.only === 'external' && it.kind !== 'external') return false;
     if (f.only === 'missing' && it.kind !== 'missing') return false;
@@ -293,7 +297,7 @@ function filteredItems() {
     if (f.only === 'unfinished' && !(it.kind !== 'missing' && (m.status === 'wip' || m.status === 'review'))) return false;
     if (f.only === 'nosource' && !(it.kind !== 'missing' && THIRD_PARTY.has(m.origin) && !m.sourceUrl)) return false;
     if (q) {
-      const hay = [it.name, it.rel, m.author, m.notes, m.license, ...(m.tags || []), ...fieldDefs().map((f) => fmtCustom(f, (m.custom || {})[f.id]))].join(' ').toLowerCase();
+      const hay = [it.name, it.rel, m.author, m.assignee, m.notes, m.license, ...(m.tags || []), ...fieldDefs().map((f) => fmtCustom(f, (m.custom || {})[f.id]))].join(' ').toLowerCase();
       if (!q.split(/\s+/).every((w) => hay.includes(w))) return false;
     }
     return true;
@@ -314,6 +318,132 @@ function toolUsage(toolId) {
   return n;
 }
 
+// ------------------------------------------------------------------ team
+// "Assigned to" is an asset field; claims ("I'm working on this") come from
+// each person's own claims file, refreshed every 30 seconds.
+const myName = () => ((state.prefs && state.prefs.userName) || (state.appInfo && state.appInfo.defaultUserName) || '').trim();
+const sameName = (a, b) => !!a && !!b && a.trim().toLowerCase() === b.trim().toLowerCase();
+const isMine = (m) => sameName(m.assignee, myName());
+const DONE_STATUSES = new Set(['approved', 'final', 'deprecated']);
+
+function people() {
+  const names = new Map();
+  const add = (n) => { if (n && n.trim() && !names.has(n.trim().toLowerCase())) names.set(n.trim().toLowerCase(), n.trim()); };
+  add(myName());
+  for (const a of Object.values(state.meta.assets)) add(a.assignee);
+  for (const x of state.meta.external) add(x.assignee);
+  for (const c of state.claims) add(c.by);
+  for (const a of state.meta.activity.slice(0, 500)) add(a.by);
+  return [...names.values()].sort((a, b) => a.localeCompare(b));
+}
+
+const liveClaims = () => state.claims.filter((c) => Date.parse(c.until) > Date.now());
+const claimsOn = (key) => liveClaims().filter((c) => c.ref === key);
+const othersClaimsOn = (key) => claimsOn(key).filter((c) => !c.mine);
+
+function matchesWho(it, m, who) {
+  if (who === 'me') return isMine(m);
+  if (who === '-') return !m.assignee;
+  if (who === 'claimed') return claimsOn(it.key).length > 0;
+  if (who === 'myclaims') return claimsOn(it.key).some((c) => c.mine);
+  return who.startsWith('p:') && sameName(m.assignee, who.slice(2));
+}
+
+// "15:40", "tomorrow 15:40" or a date and time.
+function fmtWhen(iso) {
+  const d = new Date(iso);
+  const t = d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
+  const day = (x) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+  const diff = Math.round((day(d) - day(new Date())) / 864e5);
+  if (diff === 0) return t;
+  if (diff === 1) return `tomorrow ${t}`;
+  if (diff === -1) return `yesterday ${t}`;
+  return `${d.toLocaleDateString(undefined, { day: 'numeric', month: 'short' })} ${t}`;
+}
+// Someone else's claim, as a sentence. The same name on another PC says so.
+function claimText(c) {
+  const who = sameName(c.by, myName()) ? `You (on ${c.pc || 'another PC'})` : c.by;
+  return `${who} ${who.startsWith('You') ? 'are' : 'is'} working on this, until ${fmtWhen(c.until)}. Started ${fmtWhen(c.since)}.`;
+}
+
+async function refreshClaims() {
+  const id = state.pid;
+  if (!id) return;
+  const list = await api.claims.list(id).catch(() => null);
+  if (!list || state.pid !== id) return;
+  setClaims(list);
+}
+function setClaims(list) {
+  const sig = (l) => JSON.stringify(l.map((c) => [c.ref, c.by, c.until, c.mine]).sort());
+  if (sig(list) === sig(state.claims)) return;
+  state.claims = list;
+  redrawForClaims();
+}
+// Don't redraw under someone typing: a redraw would drop what they typed.
+function redrawForClaims() {
+  clearTimeout(redrawForClaims.t);
+  if (/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName) || $('.modal-backdrop')) {
+    redrawForClaims.t = setTimeout(redrawForClaims, 2000);
+    return;
+  }
+  render();
+}
+setInterval(() => { if (document.visibilityState === 'visible') refreshClaims(); }, 30e3);
+
+const CLAIM_LENGTHS = { 60: '1 hour', 240: '4 hours', 1440: '1 day', 4320: '3 days', 10080: '1 week' };
+state.claimFor = CLAIM_LENGTHS[uiPref('claimFor', 240)] ? uiPref('claimFor', 240) : 240;
+
+async function claimItems(items, minutes) {
+  const refs = items.filter((it) => it.kind !== 'missing').map((it) => it.key);
+  if (!refs.length) return;
+  if (minutes > 0) {
+    const others = [...new Set(refs.flatMap((k) => othersClaimsOn(k).map((c) => c.by)))];
+    if (others.length && !(await confirmBox('Someone is already working on this',
+      `${others.join(', ')} ${others.length === 1 ? 'is' : 'are'} already working on ${refs.length === 1 ? 'this asset' : 'some of these assets'}. Mark ${refs.length === 1 ? 'it' : 'them'} as yours too?`, 'Mark as mine too'))) return;
+  }
+  const list = await guard(() => api.claims.set(state.pid, refs, minutes));
+  if (!list) return;
+  state.claims = list;
+  render();
+  const what = refs.length === 1 ? (items[0].name || 'the asset') : `${refs.length} assets`;
+  toast(minutes > 0 ? `You're working on ${what} until ${fmtWhen(new Date(Date.now() + minutes * 60e3).toISOString())}.` : `Stopped working on ${what}.`);
+}
+
+// Before editing assets someone else is working on, ask once per claim.
+async function okToEdit(items) {
+  const hits = items.flatMap((it) => othersClaimsOn(it.key).map((c) => ({ it, c, key: `${c.ref}|${c.by}|${c.since}` }))).filter((x) => !state.claimOk.has(x.key));
+  if (!hits.length) return true;
+  const names = [...new Set(hits.map((x) => x.c.by))];
+  const text = items.length === 1
+    ? `${claimText(hits[0].c)} Your change may clash with theirs. Edit anyway?`
+    : `${names.join(', ')} ${names.length === 1 ? 'is' : 'are'} working on ${new Set(hits.map((x) => x.it.key)).size} of these assets. Your change may clash with theirs. Edit anyway?`;
+  if (!(await confirmBox('Someone is working on this', text, 'Edit anyway'))) return false;
+  for (const x of hits) state.claimOk.add(x.key);
+  return true;
+}
+
+// A custom field that does the built-in "Assigned to"'s job, made before it
+// existed. Offered for a one-click move.
+const assigneeLikeField = () => fieldDefs().find((f) => ['text', 'choice'].includes(f.type) && /^(assigned( to)?|assignee|owner)$/i.test(f.name.trim()));
+function adoptBanner() {
+  const f = assigneeLikeField();
+  if (!f) return null;
+  const n = [...Object.values(state.meta.assets), ...state.meta.external].filter((a) => a.custom && a.custom[f.id] !== undefined).length;
+  return h('div', { class: 'engine-banner' },
+    h('span', { style: 'flex:1' }, `Your custom field "${f.name}" does the same job as the built-in "Assigned to", which My work and the filters use.`),
+    h('button', { class: 'btn primary', onclick: async () => {
+      if (!(await confirmBox('Move into "Assigned to"', `Copy "${f.name}" on ${n} asset${n === 1 ? '' : 's'} into the built-in "Assigned to", then remove the custom field? Assets that already have a built-in assignee keep it.`, 'Move'))) return;
+      if (await applyMeta(api.fields.adoptAssignee(state.pid, f.id))) toast(`Moved "${f.name}" into "Assigned to".`);
+    } }, `Move into "Assigned to"`));
+}
+
+function avatar(name, extra = '') {
+  if (!name) return null;
+  const initials = name.trim().split(/\s+/).slice(0, 2).map((w) => w[0]).join('').toUpperCase();
+  const hue = [...name.toLowerCase()].reduce((a, ch) => a + ch.charCodeAt(0), 0) % 360;
+  return h('span', { class: 'avatar' + (sameName(name, myName()) ? ' me' : '') + extra, title: `Assigned to ${name}`, style: `--hue:${hue}` }, initials);
+}
+
 async function refreshProjects() {
   state.projects = await api.projects.list();
 }
@@ -331,12 +461,14 @@ async function openProject(id) {
   state.selected.clear();
   state.toolSel = null;
   state.limit = PAGE;
-  state.filters = { q: '', cat: '', status: '', origin: '', tag: '', only: '' };
+  state.filters = emptyFilters();
+  state.claims = [];
   render();
   const meta = await guard(() => api.projects.get(id));
   if (!meta || state.pid !== id) return render();
   state.meta = meta;
   render();
+  refreshClaims();
   await rescan();
 }
 
@@ -370,7 +502,11 @@ async function applyMeta(promise) {
 
 // note: how a batch edit is described in Activity ("Set status to … on 12
 // assets"). A batch logs one entry covering every item, files and external.
-function updateItems(items, patch, note) {
+async function updateItems(items, patch, note) {
+  if (!(await okToEdit(items))) {
+    renderDetail(); // put the controls back to the stored values
+    return null;
+  }
   const files = items.filter((i) => i.kind !== 'external').map((i) => i.rel);
   const ext = items.filter((i) => i.kind === 'external');
   const batch = items.length > 1;
@@ -467,10 +603,11 @@ function fieldsPanel() {
     saveDefs(next);
   };
   return h('div', { class: 'panel' },
+    adoptBanner(),
     h('div', { class: 'row', style: 'margin-bottom:6px' },
       h('h3', { style: 'margin:0' }, 'Custom fields'),
       h('div', { style: 'flex:none' }, h('button', { class: 'btn small', onclick: () => fieldDialog() }, '+ Add field'))),
-    h('p', { class: 'muted', style: 'margin-top:0' }, 'Your own fields on every asset, such as "Assigned to", "Due date" or "Platform". They appear in the asset details, batch edits, list view, search and the assets CSV.'),
+    h('p', { class: 'muted', style: 'margin-top:0' }, 'Your own fields on every asset, such as "Due date", "Platform" or "Rights expire". They appear in the asset details, batch edits, list view, search and the assets CSV.'),
     defs.length ? defs.map((f, i) => h('div', { class: 'field-def' },
       h('span', { class: 'field-def-name' }, f.name),
       h('span', { class: 'muted' }, FIELD_TYPE_LABELS[f.type] + (f.type === 'choice' && f.options.length ? `: ${f.options.join(', ')}` : '')),
@@ -517,7 +654,7 @@ async function fieldDialog(existing) {
 
 // ------------------------------------------------------------- activity
 // Activity entries: { at, by?, text, assets?: refs, changes?: [{ f, from, to }] }.
-const CHANGE_NAMES = { status: 'Status', origin: 'Origin', author: 'Author', license: 'License', sourceUrl: 'Source URL', attribution: 'Attribution', notes: 'Notes', tags: 'Tags', toolIds: 'Made with', name: 'Name', category: 'Type' };
+const CHANGE_NAMES = { status: 'Status', assignee: 'Assigned to', origin: 'Origin', author: 'Author', license: 'License', sourceUrl: 'Source URL', attribution: 'Attribution', notes: 'Notes', tags: 'Tags', toolIds: 'Made with', name: 'Name', category: 'Type' };
 
 function fmtChange(c) {
   if (c.f === 'notes') return 'edited the notes';
@@ -529,6 +666,7 @@ function fmtChange(c) {
     const parts = [...b.filter((x) => !a.includes(x)).map((x) => `+${name(x)}`), ...a.filter((x) => !b.includes(x)).map((x) => `−${name(x)}`)];
     return `${CHANGE_NAMES[c.f]}: ${parts.join(', ')}`;
   }
+  if (c.f === 'assignee') return c.from == null ? `Assigned to ${c.to}` : c.to == null ? `Unassigned (was ${c.from})` : `Reassigned: ${c.from} → ${c.to}`;
   let label = CHANGE_NAMES[c.f];
   let fmt = (v) => `"${v}"`;
   if (c.f === 'status') fmt = (v) => (STATUSES[v] || { label: v }).label;
@@ -566,11 +704,12 @@ function historyOf(key) {
 // Each batch edit keeps a copy of the fields it changes, so it can be put
 // back from the notice's Undo button or with Ctrl+Z. Per project, last 20.
 const UNDO_LIMIT = 20;
-const PATCH_FIELDS = { status: 'status', origin: 'origin', author: 'author', license: 'license', addTags: 'tags', removeTags: 'tags', addToolIds: 'toolIds' };
+const PATCH_FIELDS = { status: 'status', assignee: 'assignee', origin: 'origin', author: 'author', license: 'license', addTags: 'tags', removeTags: 'tags', addToolIds: 'toolIds' };
 
 function describeBatch(patch, n) {
   const what = `${n.toLocaleString()} asset${n === 1 ? '' : 's'}`;
   if ('status' in patch) return patch.status ? `Set status to ${(STATUSES[patch.status] || { label: patch.status }).label} on ${what}` : `Cleared the status of ${what}`;
+  if ('assignee' in patch) return patch.assignee ? `Assigned ${what} to ${patch.assignee}` : `Unassigned ${what}`;
   if ('origin' in patch) return patch.origin ? `Set origin to ${ORIGINS[patch.origin] || patch.origin} on ${what}` : `Cleared the origin of ${what}`;
   if ('author' in patch) return `Set author to "${patch.author}" on ${what}`;
   if ('license' in patch) return `Set license to "${patch.license}" on ${what}`;
@@ -1238,7 +1377,7 @@ async function manualToolDialog(existing) {
   }
 }
 
-const VIEWS = [['overview', 'Overview'], ['design', 'Design Doc'], ['assets', 'Assets'], ['tools', 'Tools'], ['credits', 'Credits & Licenses'], ['activity', 'Activity'], ['settings', 'Project settings']];
+const VIEWS = [['overview', 'Overview'], ['mywork', 'My work'], ['design', 'Design Doc'], ['assets', 'Assets'], ['tools', 'Tools'], ['credits', 'Credits & Licenses'], ['activity', 'Activity'], ['settings', 'Project settings']];
 
 function renderMain() {
   const main = $('#main');
@@ -1264,10 +1403,12 @@ function renderMain() {
     h('div', { class: 'spacer' }),
     h('button', { class: 'btn', onclick: () => guard(() => api.shell.reveal(state.pid, '.')) }, 'Open folder'),
     h('button', { class: 'btn', disabled: state.scanning, onclick: () => rescan() }, state.scanning ? 'Scanning…' : 'Rescan'));
+  const openMine = myOpenWork().length;
   const tabs = h('div', { class: 'tabs' }, VIEWS.map(([k, label]) =>
-    h('button', { class: 'tab' + (state.view === k ? ' active' : ''), onclick: () => { flushGdd(); state.view = k; render(); } }, label)));
+    h('button', { class: 'tab' + (state.view === k ? ' active' : ''), onclick: () => { flushGdd(); state.view = k; render(); } }, label,
+      k === 'mywork' && openMine ? h('span', { class: 'tab-count', title: `${openMine} open asset${openMine === 1 ? '' : 's'} assigned to you` }, openMine) : null)));
   const content = h('div', { class: 'content' + (state.view === 'design' ? ' content-gdd' : '') });
-  const view = { overview: viewOverview, design: viewDesign, assets: viewAssets, tools: viewTools, credits: viewCredits, activity: viewActivity, settings: viewSettings }[state.view];
+  const view = { overview: viewOverview, mywork: viewMyWork, design: viewDesign, assets: viewAssets, tools: viewTools, credits: viewCredits, activity: viewActivity, settings: viewSettings }[state.view];
   content.append(...[].concat(view()).filter((n) => n != null && n !== false)); // append(null) would print "null"
   const prevScroll = main.querySelector('.content') && state.view === main.dataset.view ? main.querySelector('.content').scrollTop : 0;
   main.dataset.view = state.view;
@@ -1339,7 +1480,7 @@ function viewOverview() {
   const totalSize = files.reduce((a, f) => a + f.size, 0);
   const goAssets = (filters) => {
     state.view = 'assets';
-    Object.assign(state.filters, { q: '', cat: '', status: '', origin: '', tag: '', only: '' }, filters);
+    Object.assign(state.filters, emptyFilters(), filters);
     render();
   };
   const card = (num, lbl, onclick, alert) => h('div', { class: 'card' + (alert ? ' alert' : ''), style: onclick ? 'cursor:pointer' : '', onclick }, h('div', { class: 'num' }, num), h('div', { class: 'lbl' }, lbl));
@@ -1426,7 +1567,10 @@ function assetToolbar() {
   } });
   // Active filters are outlined, and one button clears them all.
   const on = (v) => (v ? 'filter-on' : null);
-  const active = [f.q.trim(), f.cat, f.status, f.origin, f.tag, f.only].filter(Boolean).length;
+  const active = [f.q.trim(), f.cat, f.status, f.origin, f.tag, f.only, f.who].filter(Boolean).length;
+  const who = { '': 'Any assignee', me: 'Assigned to me', myclaims: 'I\'m working on', claimed: 'Being worked on', '-': 'Unassigned',
+    ...Object.fromEntries(people().filter((n) => !sameName(n, myName())).map((n) => ['p:' + n, `Assigned to ${n}`])) };
+  if (f.who && !who[f.who]) who[f.who] = f.who.startsWith('p:') ? `Assigned to ${f.who.slice(2)}` : f.who;
   if (f.q.trim()) search.classList.add('filter-on');
   return h('div', { class: 'topbar toolbar' },
     search,
@@ -1434,9 +1578,10 @@ function assetToolbar() {
     select({ '': 'Any status', '-': 'No status', ...Object.fromEntries(Object.entries(STATUSES).filter(([k]) => k).map(([k, v]) => [k, v.label])) }, f.status, { onchange: set('status'), class: on(f.status) }),
     select({ '': 'Any origin', thirdparty: 'All third-party', '-': 'Unspecified', ...Object.fromEntries(Object.entries(ORIGINS).filter(([k]) => k)) }, f.origin, { onchange: set('origin'), class: on(f.origin) }),
     select({ '': 'Any tag', ...Object.fromEntries(allTags().map((t) => [t, '#' + t])) }, f.tag, { onchange: set('tag'), class: on(f.tag) }),
+    select(who, f.who, { onchange: set('who'), class: on(f.who), 'aria-label': 'Assigned to' }),
     select({ '': 'All items', tracked: 'With metadata', external: 'External only', missing: 'Missing files', issues: 'Has issues', unlicensed: 'Third-party, no license', noauthor: 'Needs an author for credits', unfinished: 'WIP or in review', nosource: 'Third-party, no source link' }, f.only, { onchange: set('only'), class: on(f.only) }),
     active ? h('button', { class: 'btn', title: 'Show all assets again', onclick: () => {
-      Object.assign(f, { q: '', cat: '', status: '', origin: '', tag: '', only: '' });
+      Object.assign(f, emptyFilters());
       state.limit = PAGE;
       renderMain();
     } }, `Clear filters (${active})`) : null,
@@ -1604,7 +1749,11 @@ function viewAssets() {
   const shown = items.slice(0, state.limit);
   const flags = (it) => {
     const m = itemMetaOf(it);
+    const claims = claimsOn(it.key);
+    const other = claims.find((c) => !c.mine);
     return [
+      claims.length ? h('span', { class: 'pill claim' + (other ? ' other' : ''), title: claims.map((c) => (c.mine ? `You're working on this until ${fmtWhen(c.until)}.` : claimText(c))).join('\n') },
+        other ? `${other.by}${claims.length > 1 ? ` +${claims.length - 1}` : ''} working` : 'You\'re working') : null,
       it.kind === 'missing' ? h('span', { class: 'pill bad' }, 'missing') : null,
       it.kind === 'external' ? h('span', { class: 'pill' }, 'external') : null,
       // Neutral: third-party isn't good or bad, only a missing license is a problem.
@@ -1629,12 +1778,13 @@ function viewAssets() {
       return h('div', { ...itemAttrs(it, 'tile'), role: 'option', title: it.rel || it.name },
         h('div', { class: 'thumb' }, thumbFor(it)),
         h('div', { class: 'flags' }, flags(it)),
+        m.assignee ? avatar(m.assignee, ' on-tile') : null,
         h('div', { class: 'label' }, h('div', { class: 'name' }, it.name),
           h('div', { class: 'meta' }, statusTag(m), h('span', { class: 'nowrap' }, it.kind === 'file' ? fmtSize(it.size) : (CATEGORIES[it.category] || CATEGORIES.other).short), (m.tags || []).length ? h('span', { class: 'ellipsis' }, (m.tags || []).map((t) => '#' + t).join(' ')) : null)));
     }));
   } else {
     body = h('table', { class: 'list' },
-      h('thead', null, h('tr', null, ['Name', 'Folder', 'Type', 'Status', 'Origin', 'Tags', ...fieldDefs().map((f) => f.name), 'Size', 'Modified'].map((c) => h('th', null, c)))),
+      h('thead', null, h('tr', null, ['Name', 'Folder', 'Type', 'Status', 'Assigned to', 'Origin', 'Tags', ...fieldDefs().map((f) => f.name), 'Size', 'Modified'].map((c) => h('th', null, c)))),
       h('tbody', { onkeydown: (e) => onAssetKey(e, items) }, shown.map((it) => {
         const m = itemMetaOf(it);
         const dir = it.rel.includes('/') ? it.rel.slice(0, it.rel.lastIndexOf('/')) : '';
@@ -1643,6 +1793,7 @@ function viewAssets() {
           h('td', { class: 'muted ellipsis', style: 'max-width:240px' }, dir),
           h('td', { class: 'nowrap', title: (CATEGORIES[it.category] || CATEGORIES.other).label }, (CATEGORIES[it.category] || CATEGORIES.other).short),
           h('td', null, m.status ? (STATUSES[m.status] || { label: m.status }).label : ''),
+          h('td', { class: 'nowrap' }, m.assignee || ''),
           h('td', null, m.origin ? ORIGINS[m.origin] : ''),
           h('td', null, (m.tags || []).map((t) => h('span', { class: 'chip' }, t))),
           fieldDefs().map((f) => h('td', { class: 'nowrap ellipsis', style: 'max-width:180px' }, fmtCustom(f, (m.custom || {})[f.id]))),
@@ -1746,7 +1897,9 @@ function singleDetail(item) {
       h('dt', null, 'Type'), h('dd', null, cat.label),
       isFile ? [h('dt', null, 'Size'), h('dd', null, fmtSize(item.size)), h('dt', null, 'Modified'), h('dd', null, fmtDate(item.mtime))] : null,
       item.kind === 'external' ? [h('dt', null, 'Added'), h('dd', null, fmtDate(item.ext_.createdAt))] : null),
+    claimPanel([item]),
     field('Status', select(STATUSES, m.status || '', { onchange: (e) => save({ status: e.target.value }) })),
+    field('Assigned to', assigneeControl(m.assignee || '', (v) => save({ assignee: v }))),
     field('Tags', tagEditor(m.tags || [], (t) => save({ addTags: [t] }), (t) => save({ removeTags: [t] }))),
     h('div', { class: 'section-h' }, 'Origin & license'),
     field('Origin', select(ORIGINS, m.origin || '', { onchange: (e) => save({ origin: e.target.value }) })),
@@ -1762,6 +1915,51 @@ function singleDetail(item) {
     h('div', { class: 'section-h' }, 'Notes'),
     h('textarea', { 'data-fk': 'notes', value: m.notes || '', placeholder: 'Anything worth remembering about this asset', onchange: (e) => save({ notes: e.target.value }) }),
     historySection(item));
+}
+
+// Text box with the team's names, plus "Me" and (when set) "Unassign".
+// value null: batch mode, nothing is shown as current.
+function assigneeControl(value, onSet) {
+  const batch = value == null;
+  const input = h('input', { type: 'text', 'data-fk': 'assignee', list: 'dl-people', value: value || '',
+    placeholder: batch ? 'Type a name, then press Enter or Tab' : 'Nobody', onchange: (e) => {
+      const v = e.target.value.trim();
+      if (batch ? v : v !== value) onSet(v);
+    } });
+  return h('div', { class: 'row assignee-row' }, input,
+    batch || !sameName(value, myName()) ? h('button', { class: 'btn small', title: `Assign to ${myName()}`, onclick: () => onSet(myName()) }, 'Me') : null,
+    batch ? h('button', { class: 'btn small', onclick: () => onSet('') }, 'Unassign') : null,
+    datalist('dl-people', people()));
+}
+
+// "I'm working on this": who is on these assets, and claim or release them.
+function claimPanel(items) {
+  const usable = items.filter((it) => it.kind !== 'missing');
+  if (!usable.length) return null;
+  const single = items.length === 1;
+  const mine = usable.filter((it) => claimsOn(it.key).some((c) => c.mine));
+  const others = usable.flatMap((it) => othersClaimsOn(it.key));
+  const lengthPick = select(CLAIM_LENGTHS, String(state.claimFor), { 'aria-label': 'For how long', class: 'small', onchange: (e) => {
+    state.claimFor = Number(e.target.value);
+    setUiPref('claimFor', state.claimFor);
+  } });
+  const myUntil = single && mine.length ? claimsOn(usable[0].key).find((c) => c.mine).until : null;
+  let note = null;
+  if (others.length) {
+    const names = [...new Set(others.map((c) => c.by))];
+    note = h('div', { class: 'claim-note other' }, single ? claimText(others[0])
+      : `${names.join(', ')} ${names.length === 1 ? 'is' : 'are'} working on ${new Set(others.map((c) => c.ref)).size} of these.`);
+  }
+  return h('div', { class: 'claim-panel' },
+    note,
+    mine.length ? h('div', { class: 'claim-note mine' }, single ? `You're working on this until ${fmtWhen(myUntil)}.` : `You're working on ${mine.length} of these.`) : null,
+    h('div', { class: 'row' },
+      mine.length === usable.length
+        ? [h('button', { class: 'btn small', onclick: () => claimItems(usable, 0) }, single ? 'Done working on it' : 'Done working on these'),
+          h('span', { class: 'claim-for' }, h('button', { class: 'btn small', onclick: () => claimItems(usable, state.claimFor) }, 'Extend'), h('span', { class: 'muted' }, 'for'), lengthPick)]
+        : [h('span', { class: 'claim-for' }, h('button', { class: 'btn small primary', onclick: () => claimItems(usable, state.claimFor) }, single ? 'I\'m working on this' : 'I\'m working on these'),
+          h('span', { class: 'muted' }, 'for'), lengthPick),
+          mine.length ? h('button', { class: 'btn small', onclick: () => claimItems(mine, 0) }, 'Release mine') : null]));
 }
 
 // Who changed this asset and how, from the project's Activity.
@@ -1788,7 +1986,9 @@ function batchDetail(items) {
     h('h2', null, `${items.length} items selected`),
     h('div', { class: 'path' }, `${files} file(s), ${items.length - files} other. Changes apply to all of them.`),
     h('div', { class: 'actions' }, h('button', { class: 'btn small', onclick: () => { state.selected.clear(); render(); } }, 'Clear selection')),
+    claimPanel(items),
     field('Set status', select({ '__': '— leave unchanged —', ...STATUSES }, '__', { onchange: (e) => e.target.value !== '__' && save({ status: e.target.value }) })),
+    field('Assign to', assigneeControl(null, (v) => save({ assignee: v }))),
     field('Add tag', tagEditor([], (t) => save({ addTags: [t] }))),
     field('Remove tag', select({ '': '—', ...Object.fromEntries(allTags().map((t) => [t, '#' + t])) }, '', { onchange: (e) => e.target.value && save({ removeTags: [e.target.value] }) })),
     h('div', { class: 'section-h' }, 'Origin & license'),
@@ -1910,7 +2110,7 @@ function toolDetail() {
       h('dt', null, 'How added'), h('dd', null, t.source === 'detected' ? 'Auto-detected' : 'Added manually')),
     t.notes ? [h('div', { class: 'section-h' }, 'Notes'), h('p', { style: 'white-space:pre-wrap' }, t.notes)] : null,
     h('div', { class: 'section-h' }, `Assets made with ${t.name} (${linked.length})`),
-    linked.length ? linked.slice(0, 200).map((l) => h('div', { class: 'issue', onclick: () => { state.view = 'assets'; state.filters = { q: '', cat: '', status: '', origin: '', tag: '', only: '' }; select1(l.key); } }, h('span', { class: 'ellipsis' }, l.label)))
+    linked.length ? linked.slice(0, 200).map((l) => h('div', { class: 'issue', onclick: () => { state.view = 'assets'; state.filters = emptyFilters(); select1(l.key); } }, h('span', { class: 'ellipsis' }, l.label)))
       : h('div', { class: 'muted' }, 'Link assets to this tool from the asset details pane ("Made with").'));
 }
 
@@ -2026,12 +2226,12 @@ const csvCell = (v) => {
 function assetsCsv() {
   const toolName = new Map(state.meta.tools.map((t) => [t.id, t.name]));
   const defs = fieldDefs();
-  const rows = [['name', 'path', 'type', 'kind', 'status', 'origin', 'author', 'license', 'source_url', 'attribution_required', 'tags', 'made_with', 'notes', ...defs.map((f) => f.name)]];
+  const rows = [['name', 'path', 'type', 'kind', 'status', 'assigned_to', 'origin', 'author', 'license', 'source_url', 'attribution_required', 'tags', 'made_with', 'notes', ...defs.map((f) => f.name)]];
   for (const it of buildItems()) {
     const m = itemMetaOf(it);
     if (!Object.keys(m).length && it.kind === 'file') continue;
     const custom = m.custom || {};
-    rows.push([it.name, it.rel, it.category, it.kind, m.status || '', m.origin || '', m.author || '', m.license || '', m.sourceUrl || '', m.attribution ? 'yes' : '', (m.tags || []).join(';'), (m.toolIds || []).map((i) => toolName.get(i)).filter(Boolean).join(';'), m.notes || '',
+    rows.push([it.name, it.rel, it.category, it.kind, m.status || '', m.assignee || '', m.origin || '', m.author || '', m.license || '', m.sourceUrl || '', m.attribution ? 'yes' : '', (m.tags || []).join(';'), (m.toolIds || []).map((i) => toolName.get(i)).filter(Boolean).join(';'), m.notes || '',
       ...defs.map((f) => (f.type === 'yesno' ? (custom[f.id] ? 'yes' : '') : custom[f.id] ?? ''))]);
   }
   return rows.map((r) => r.map(csvCell).join(',')).join('\r\n');
@@ -2090,7 +2290,7 @@ function releaseCheckPanel() {
       state.toolSel = (state.meta.tools.find((t) => !t.license) || {}).id || null;
     } else {
       state.view = 'assets';
-      Object.assign(state.filters, { q: '', cat: '', status: '', origin: '', tag: '', only: '' }, c.filters);
+      Object.assign(state.filters, emptyFilters(), c.filters);
     }
     render();
   };
@@ -2129,6 +2329,91 @@ function viewCredits() {
 }
 
 // ------------------------------------------------------------ activity, settings
+// ---------------------------------------------------------------- my work
+// The first date field, preferring one called "Due" or "Deadline".
+function dueField() {
+  const dates = fieldDefs().filter((f) => f.type === 'date');
+  return dates.find((f) => /due|deadline/i.test(f.name)) || dates[0] || null;
+}
+const myOpenWork = () => buildItems().filter((it) => { const m = itemMetaOf(it); return isMine(m) && !DONE_STATUSES.has(m.status); });
+
+// Show one asset in the Assets tab, with a filter that keeps it in view.
+function openInAssets(key, who) {
+  state.view = 'assets';
+  state.filters = emptyFilters();
+  state.filters.who = who || '';
+  const i = filteredItems().findIndex((it) => it.key === key);
+  if (i < 0) state.filters = emptyFilters();
+  state.limit = Math.max(PAGE, Math.ceil((filteredItems().findIndex((it) => it.key === key) + 1) / PAGE) * PAGE);
+  state.focusKey = key;
+  select1(key);
+  const el = document.querySelector(`#main [data-key="${CSS.escape(key)}"]`);
+  if (el) el.scrollIntoView({ block: 'nearest' });
+}
+
+function viewMyWork() {
+  const me = myName();
+  const items = buildItems();
+  const byKey = new Map(items.map((it) => [it.key, it]));
+  const due = dueField();
+  const dueOf = (it) => (due ? (itemMetaOf(it).custom || {})[due.id] || '' : '');
+  const today = new Date().toISOString().slice(0, 10);
+  const mineAll = items.filter((it) => isMine(itemMetaOf(it)));
+  const open = mineAll.filter((it) => !DONE_STATUSES.has(itemMetaOf(it).status))
+    .sort((a, b) => (dueOf(a) || '9999').localeCompare(dueOf(b) || '9999') || a.name.localeCompare(b.name, undefined, { numeric: true }));
+  const done = mineAll.filter((it) => DONE_STATUSES.has(itemMetaOf(it).status));
+  const claims = liveClaims();
+  const myClaims = claims.filter((c) => c.mine && byKey.has(c.ref));
+  const teamClaims = claims.filter((c) => !c.mine && byKey.has(c.ref)).sort((a, b) => a.by.localeCompare(b.by) || a.until.localeCompare(b.until));
+
+  const workRow = (it, who) => {
+    const m = itemMetaOf(it);
+    const d = dueOf(it);
+    const cl = claimsOn(it.key);
+    return h('div', { class: 'work-row', tabindex: '0', role: 'button', title: it.rel || it.name,
+      onclick: () => openInAssets(it.key, who), onkeydown: (e) => { if (e.key === 'Enter') openInAssets(it.key, who); } },
+      h('span', { class: 'ellipsis' }, it.name),
+      statusTag(m) || h('span', { class: 'muted' }, 'No status'),
+      due ? h('span', { class: 'nowrap' + (d && d < today && !DONE_STATUSES.has(m.status) ? ' overdue' : ' muted') }, d ? `${d < today && !DONE_STATUSES.has(m.status) ? 'Overdue, ' : ''}${fmtCustom(due, d)}` : '') : null,
+      cl.length ? h('span', { class: 'pill claim' + (cl.some((c) => !c.mine) ? ' other' : ''), title: cl.map((c) => (c.mine ? `You, until ${fmtWhen(c.until)}` : claimText(c))).join('\n') },
+        cl.some((c) => !c.mine) ? `${cl.find((c) => !c.mine).by} working` : 'You\'re working') : h('span'));
+  };
+  const claimRow = (c, who) => {
+    const it = byKey.get(c.ref);
+    return h('div', { class: 'work-row claim-row' + (c.mine ? ' mine' : ''), tabindex: '0', role: 'button', title: it.rel || it.name,
+      onclick: () => openInAssets(c.ref, who), onkeydown: (e) => { if (e.key === 'Enter') openInAssets(c.ref, who); } },
+      c.mine ? null : h('span', { class: 'activity-who' }, c.by),
+      h('span', { class: 'ellipsis' }, it.name),
+      h('span', { class: 'muted nowrap' }, `until ${fmtWhen(c.until)}`),
+      c.mine ? h('button', { class: 'btn small', onclick: (e) => { e.stopPropagation(); claimItems([it], 0); } }, 'Done') : null);
+  };
+
+  return [
+    adoptBanner(),
+    h('p', { class: 'muted', style: 'margin-top:0' }, `Assets assigned to ${me || 'you'}, and who on the team is working on what. `,
+      h('button', { class: 'linklike', onclick: () => appSettingsDialog() }, 'Change your name')),
+    h('div', { class: 'two-col' },
+      h('div', null,
+        h('div', { class: 'panel' }, h('h3', null, `Assigned to you (${open.length})`),
+          open.length
+            ? h('div', { class: 'work-list' + (due ? ' with-due' : '') }, open.map((it) => workRow(it, 'me')))
+            : h('div', { class: 'muted' }, mineAll.length ? 'Everything assigned to you is approved or final.'
+              : ['Nothing is assigned to you yet. In the Assets tab, select assets and set "Assigned to", or click "Me". ',
+                h('button', { class: 'linklike', onclick: () => { state.view = 'assets'; render(); } }, 'Go to Assets')]),
+          !due && open.length ? h('div', { class: 'hint', style: 'margin-top:10px' }, 'Add a date field called "Due" in Project settings to sort this list by deadline.') : null,
+          done.length ? h('details', { class: 'work-done' }, h('summary', null, `Approved or final (${done.length})`),
+            h('div', { class: 'work-list' + (due ? ' with-due' : '') }, done.map((it) => workRow(it, 'me')))) : null)),
+      h('div', null,
+        h('div', { class: 'panel' }, h('h3', null, `You're working on (${myClaims.length})`),
+          myClaims.length ? h('div', { class: 'work-list' }, myClaims.map((c) => claimRow(c, 'myclaims')))
+            : h('div', { class: 'muted' }, 'Select an asset and click "I\'m working on this" to let the team know. It ends by itself after the time you pick.')),
+        h('div', { class: 'panel' }, h('h3', null, 'Who\'s working on what'),
+          teamClaims.length ? h('div', { class: 'work-list' }, teamClaims.map((c) => claimRow(c, 'claimed')))
+            : h('div', { class: 'muted' }, state.storage && state.storage.storage.mode === 'shared' ? 'Nobody else is working on anything right now.'
+              : 'Nobody else is working on anything. To see your team\'s work here, keep project data in a shared folder (App settings, Storage).')))),
+  ];
+}
+
 function viewActivity() {
   if (!state.meta.activity.length) return h('div', { class: 'empty' }, 'No activity yet.');
   return h('div', null, state.meta.activity.map((a) => activityRow(a)));

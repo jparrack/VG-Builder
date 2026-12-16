@@ -428,3 +428,38 @@ table.list th { white-space: nowrap; }
 .activity-what { flex: 1; min-width: 0; }
 .history-item { padding: 6px 0; border-bottom: 1px solid var(--row-line); font-size: 12px; }
 .history-item .muted { font-size: 11px; }
+
+/* Team: who an asset is assigned to, and who is working on it. A claim of
+   your own is outlined in the accent; someone else's in the warning colour,
+   because editing it may clash with their work. */
+.avatar { display: inline-grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; flex: none;
+  background: hsl(var(--hue, 160) 32% 38%); color: #fff; font: 600 10px/1 var(--display); letter-spacing: .02em; }
+.avatar.me { box-shadow: 0 0 0 2px var(--signal); }
+.tile .avatar.on-tile { position: absolute; top: 6px; left: 6px; }
+.pill.claim { color: var(--accent); border-color: var(--accent-line); }
+.pill.claim.other { color: var(--warn); border-color: var(--warn-line); }
+.claim-panel { margin: 4px 0 14px; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--r-m); display: grid; gap: 8px; }
+.claim-panel .row { gap: 6px; flex-wrap: wrap; align-items: center; }
+.claim-panel .row > * { flex: none; }
+.claim-panel .claim-for { display: inline-flex; gap: 6px; align-items: center; }
+.claim-panel select.small { width: auto; padding: 2px 6px; font-size: 12px; }
+.claim-note { font-size: 12px; }
+.claim-note.other { color: var(--warn); }
+.claim-note.mine { color: var(--accent); }
+.assignee-row { gap: 6px; }
+.assignee-row input { flex: 1; min-width: 0; }
+.assignee-row > .btn { flex: none; }
+.tab-count { margin-left: 6px; padding: 0 6px; border-radius: 999px; background: var(--chip-bg); color: var(--chip-text); font: 600 11px/17px var(--display); display: inline-block; }
+.tab.active .tab-count { background: var(--signal); color: var(--on-signal); }
+
+/* My work */
+.work-list { display: grid; }
+.work-row { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 10px; align-items: center; padding: 7px 0; border-bottom: 1px solid var(--row-line); font-size: 13px; cursor: pointer; }
+.work-list.with-due .work-row { grid-template-columns: minmax(0, 1fr) auto auto auto; }
+.work-row.claim-row { grid-template-columns: auto minmax(0, 1fr) auto; }
+.work-row.claim-row.mine { grid-template-columns: minmax(0, 1fr) auto auto; }
+.work-row:hover { color: var(--strong); }
+.work-row:focus-visible { outline: 2px solid var(--accent-line); outline-offset: -2px; }
+.overdue { color: var(--warn); }
+.work-done { margin-top: 12px; }
+.work-done summary { cursor: pointer; color: var(--muted); font-size: 12px; }

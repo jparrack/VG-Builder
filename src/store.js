@@ -26,11 +26,16 @@ const MAX_ACTIVITY = 2000;
 const MAX_REFS = 1000; // asset references kept per Activity entry
 const MERGE_MS = 2 * 60e3; // successive edits to one asset by one person merge
 
-const ASSET_FIELDS = ['tags', 'status', 'origin', 'author', 'license', 'sourceUrl', 'attribution', 'notes', 'toolIds', 'custom'];
+const ASSET_FIELDS = ['tags', 'status', 'assignee', 'origin', 'author', 'license', 'sourceUrl', 'attribution', 'notes', 'toolIds', 'custom'];
 const TOOL_FIELDS = ['name', 'category', 'version', 'license', 'cost', 'url', 'usedFor', 'notes', 'source'];
 const EXTERNAL_FIELDS = ['name', 'category', ...ASSET_FIELDS];
 
 const SHARED_DIR = 'VG Builder';
+// "I'm working on this" claims. Each PC and user writes only its own file
+// (claims/<PC>-<user>.json), so claims never collide on a share or in Git.
+const CLAIMS_DIR = 'claims';
+const MAX_CLAIM_MIN = 7 * 24 * 60; // a claim lasts at most a week
+const MAX_CLAIMS = 2000; // per person
 const ONLINE_TTL = 10000; // ms between reachability checks of the shared folder
 const uid = () => crypto.randomUUID();
 const sha1 = (text) => crypto.createHash('sha1').update(text).digest('hex');
@@ -158,6 +163,7 @@ function cleanAssetFields(src) {
     if (k === 'tags' || k === 'toolIds') out[k] = strList(src[k]);
     else if (k === 'attribution') out[k] = !!src[k];
     else if (k === 'custom') out[k] = cleanCustom(src[k]);
+    else if (k === 'assignee') out[k] = str(src[k], 60).trim();
     else out[k] = str(src[k]);
   }
   return out;
@@ -685,6 +691,85 @@ class Store extends EventEmitter {
     if (meta.activity.length > MAX_ACTIVITY) meta.activity.length = MAX_ACTIVITY;
   }
 
+  // ------------------------------------------------------------- claims
+  // This PC's claims file lives in the project's local .vgbuilder folder and,
+  // in shared mode, is copied to the shared folder for others to see.
+  // Which PC this is, in claims. Tests set pcLabel to act as several PCs.
+  pcId() {
+    return this.pcLabel || pcName();
+  }
+  claimFileName() {
+    return `${this.pcId()}-${(osUserName() || 'user').replace(/[^\w.-]+/g, '_')}.json`;
+  }
+  claimsDir(id, shared) {
+    return shared ? path.join(this.sharedBase(), 'projects', id, CLAIMS_DIR) : path.join(this.rootOf(id), META_DIR, CLAIMS_DIR);
+  }
+
+  async readMyClaims(id) {
+    const data = await readJson(path.join(this.claimsDir(id, false), this.claimFileName()), null).catch(() => null);
+    const now = Date.now();
+    const claims = {};
+    const src = data && data.claims && typeof data.claims === 'object' ? data.claims : {};
+    for (const [ref, c] of Object.entries(src)) {
+      if (c && Date.parse(c.until) > now) claims[str(ref, 1000)] = { since: str(c.since, 40), until: str(c.until, 40) };
+    }
+    return claims;
+  }
+
+  // Claim refs ('f:<rel>' / 'x:<id>') for `minutes` from now, or release them
+  // (minutes 0). A renewed claim keeps its original start time.
+  setClaims(id, refs, minutes) {
+    return this.enqueue(id + ':claims', async () => {
+      const mins = Math.min(Math.max(Number(minutes) || 0, 0), MAX_CLAIM_MIN);
+      const now = Date.now();
+      const claims = await this.readMyClaims(id);
+      for (const ref of strList(refs).slice(0, MAX_CLAIMS)) {
+        if (mins > 0) claims[ref] = { since: claims[ref] ? claims[ref].since : new Date(now).toISOString(), until: new Date(now + mins * 60e3).toISOString() };
+        else delete claims[ref];
+      }
+      const keys = Object.keys(claims);
+      if (keys.length > MAX_CLAIMS) for (const k of keys.slice(0, keys.length - MAX_CLAIMS)) delete claims[k];
+      const text = toText({ by: this.userName(), pc: this.pcId(), updated: new Date(now).toISOString(), claims });
+      await writeTextAtomic(path.join(this.claimsDir(id, false), this.claimFileName()), text);
+      if (this.isShared() && (await this.isOnline())) {
+        await writeTextAtomic(path.join(this.claimsDir(id, true), this.claimFileName()), text).catch(() => this.setOnline(false));
+      }
+      return this.listClaims(id);
+    });
+  }
+
+  // Everyone's current claims on a project: [{ ref, by, pc, since, until, mine }].
+  // Offline in shared mode, only this PC's own claims are known.
+  async listClaims(id) {
+    const shared = this.isShared() && (await this.isOnline());
+    const mineName = this.claimFileName();
+    if (shared) {
+      // Upload this PC's claims if the shared copy is behind (e.g. after being offline).
+      const local = await readText(path.join(this.claimsDir(id, false), mineName)).catch(() => null);
+      const remotePath = path.join(this.claimsDir(id, true), mineName);
+      if (local != null && local !== (await readText(remotePath).catch(() => null))) await writeTextAtomic(remotePath, local).catch(() => {});
+    }
+    const dir = this.claimsDir(id, shared);
+    let names;
+    try {
+      names = await withTimeout(fsp.readdir(dir), 5000);
+    } catch {
+      return [];
+    }
+    const now = Date.now();
+    const out = [];
+    for (const name of names.filter((n) => /^[\w.-]+\.json$/.test(n) && !n.includes('.conflict-'))) {
+      const data = await readJson(path.join(dir, name), null).catch(() => null);
+      if (!data || !data.claims || typeof data.claims !== 'object') continue;
+      const mine = name === mineName;
+      const by = mine ? this.userName() : str(data.by, 60) || str(data.pc, 60) || name.replace(/\.json$/, '');
+      for (const [ref, c] of Object.entries(data.claims)) {
+        if (c && Date.parse(c.until) > now) out.push({ ref: str(ref, 1000), by, pc: str(data.pc, 60), since: str(c.since, 40), until: str(c.until, 40), mine });
+      }
+    }
+    return out;
+  }
+
   // linkId: in shared mode, attach this folder to a project already in the
   // shared folder (e.g. one set up on another PC).
   async addProject({ root, name, engine, description, linkId }) {
@@ -779,6 +864,39 @@ class Store extends EventEmitter {
         }
       }
       if (refs.length > 1) this.log(m, str(opts.note, 500) || `Batch-edited ${refs.length} assets`, { assets: refs });
+    });
+  }
+
+  // Move a custom field's values into the built-in "Assigned to" (teams made
+  // their own before it existed), then remove the field. An asset that
+  // already has a built-in assignee keeps it.
+  adoptAssigneeField(id, fieldId) {
+    return this.mutate(id, (m) => {
+      const def = m.fields.find((f) => f.id === fieldId);
+      if (!def || !['text', 'choice'].includes(def.type)) throw new Error('Only a text or choice field can be moved into "Assigned to".');
+      let moved = 0;
+      let kept = 0;
+      const refs = [];
+      const take = (t, ref) => {
+        const v = t.custom ? t.custom[fieldId] : undefined;
+        if (v === undefined) return;
+        const name = str(v, 60).trim();
+        if (name && !t.assignee) {
+          t.assignee = name;
+          moved++;
+          refs.push(ref);
+        } else if (name && t.assignee.toLowerCase() !== name.toLowerCase()) kept++;
+        delete t.custom[fieldId];
+        if (!Object.keys(t.custom).length) delete t.custom;
+      };
+      for (const [rel, a] of Object.entries(m.assets)) {
+        take(a, `f:${rel}`);
+        if (isEmptyAsset(a)) delete m.assets[rel];
+      }
+      for (const x of m.external) take(x, `x:${x.id}`);
+      m.fields = m.fields.filter((f) => f.id !== fieldId);
+      this.log(m, `Moved custom field "${def.name}" into the built-in Assigned to: ${moved} asset${moved === 1 ? '' : 's'}`
+        + (kept ? `; ${kept} already had a different assignee, which was kept` : ''), { assets: refs });
     });
   }
 

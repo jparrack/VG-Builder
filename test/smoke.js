@@ -63,6 +63,58 @@ const { scanProject, detectTools } = require('../src/scanner');
   await store.upsertExternal(id, { name: 'Forest Pack', origin: 'purchased', category: 'model' });
   await store.saveProject(id);
 
+  // Assigned to: an ordinary asset field, recorded in history and undoable.
+  await store.updateAssets(id, ['Audio/theme_v2.wav'], { assignee: '  Sam  ' });
+  m = await store.getProject(id);
+  assert.equal(m.assets['Audio/theme_v2.wav'].assignee, 'Sam', 'names are trimmed');
+  assert.equal(m.activity[0].changes.find((c) => c.f === 'assignee').to, 'Sam', 'assignment is in the history');
+  await store.updateAssets(id, ['Audio/theme_v2.wav'], { assignee: '' });
+  m = await store.getProject(id);
+  assert.equal(m.assets['Audio/theme_v2.wav'].assignee, '', 'unassigned');
+
+  // A custom "Owner" field made before the built-in one can be moved into it.
+  await store.setFields(id, [{ name: 'Owner', type: 'text' }]);
+  const ownerId = (await store.getProject(id)).fields[0].id;
+  await store.updateAssets(id, ['Art/Concepts/hero.png'], { custom: { [ownerId]: 'Robin' } });
+  await store.updateAssets(id, ['Audio/theme_v2.wav'], { assignee: 'Sam', custom: { [ownerId]: 'Kim' } });
+  m = await store.adoptAssigneeField(id, ownerId);
+  assert.equal(m.assets['Art/Concepts/hero.png'].assignee, 'Robin', 'value moved');
+  assert.equal(m.assets['Audio/theme_v2.wav'].assignee, 'Sam', 'an existing assignee is kept');
+  assert.deepEqual(m.fields, [], 'the custom field is gone');
+  assert.ok(!JSON.stringify(m.assets).includes(ownerId), 'and so are its values');
+  assert.match(m.activity[0].text, /1 asset; 1 already had a different assignee/);
+  await store.updateAssets(id, ['Art/Concepts/hero.png', 'Audio/theme_v2.wav'], { assignee: '' });
+
+  // Claims ("I'm working on this"): this PC's own file, renewable, expiring.
+  assert.deepEqual(await store.listClaims(id), [], 'no claims yet');
+  let claims = await store.setClaims(id, ['f:Audio/theme_v2.wav', 'x:none'], 60);
+  assert.equal(claims.length, 2);
+  assert.ok(claims.every((c) => c.mine && c.by === store.userName()), 'claims are mine, under my name');
+  const firstSince = claims[0].since;
+  const claimFile = path.join(proj, '.vgbuilder', 'claims', store.claimFileName());
+  assert.ok(fs.existsSync(claimFile), 'claims live in their own file, not in project.json');
+  assert.ok(!fs.readFileSync(path.join(proj, '.vgbuilder', 'project.json'), 'utf8').includes('claims'), 'project data untouched');
+  await new Promise((r) => setTimeout(r, 5));
+  claims = await store.setClaims(id, ['f:Audio/theme_v2.wav'], 240);
+  const renewed = claims.find((c) => c.ref === 'f:Audio/theme_v2.wav');
+  assert.equal(renewed.since, firstSince, 'renewing keeps the start time');
+  assert.ok(Date.parse(renewed.until) - Date.now() > 3.9 * 3600e3, 'and moves the end');
+  claims = await store.setClaims(id, ['x:none'], 0);
+  assert.deepEqual(claims.map((c) => c.ref), ['f:Audio/theme_v2.wav'], 'released');
+  claims = await store.setClaims(id, ['f:a.png'], 99999999);
+  assert.ok(Date.parse(claims.find((c) => c.ref === 'f:a.png').until) - Date.now() <= 7 * 864e5 + 1000, 'capped at a week');
+  // Expired claims drop out, and someone else's file shows up under their name.
+  const other = { by: 'Alex', pc: 'PC-2', claims: {
+    'f:Audio/theme_v2.wav': { since: new Date().toISOString(), until: new Date(Date.now() + 60e3).toISOString() },
+    'f:old.png': { since: '2020-01-01T00:00:00Z', until: '2020-01-02T00:00:00Z' } } };
+  fs.writeFileSync(path.join(path.dirname(claimFile), 'PC-2-alex.json'), JSON.stringify(other));
+  fs.writeFileSync(path.join(path.dirname(claimFile), 'broken.json'), '{ not json');
+  claims = await store.listClaims(id);
+  assert.ok(claims.some((c) => c.by === 'Alex' && !c.mine && c.ref === 'f:Audio/theme_v2.wav'), 'other people\'s claims listed');
+  assert.ok(!claims.some((c) => c.ref === 'f:old.png'), 'expired claims dropped');
+  await store.setClaims(id, ['f:Audio/theme_v2.wav', 'f:a.png'], 0);
+  fs.rmSync(path.dirname(claimFile), { recursive: true, force: true });
+
   // Undo of a batch edit restores only the fields the batch changed.
   m = await store.getProject(id);
   const ext = m.external[0];
