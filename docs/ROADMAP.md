@@ -67,7 +67,7 @@ fixes; "Show in folder" on save notices. Still open:
 
 ## 4. Polish
 
-Done: Grid/List two-option switch; status shown as a word, not colour alone;
+Done: resizable details pane (drag its left edge, or arrow keys on it; double-click resets; remembered per PC); Grid/List two-option switch; status shown as a word, not colour alone;
 "Origin" for assets and "How added" for tools; the visual review of every
 screen in both themes (December 2026 UX pass after 0.7.1), which fixed:
 
@@ -82,7 +82,6 @@ screen in both themes (December 2026 UX pass after 0.7.1), which fixed:
 
 Still open:
 
-- Make the detail pane (348 px) resizable.
 - List view with several custom fields and the detail pane open scrolls
   sideways; a sticky Name column would help.
 

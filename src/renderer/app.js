@@ -915,6 +915,7 @@ const SHORTCUTS = [
     ['Ctrl+click', 'Add or remove one asset from the selection'],
     ['Shift+click', 'Select a range of assets'],
     ['Double-click', 'Open the file in its usual app'],
+    ['Drag the pane edge', 'Make the details pane wider or narrower (double-click the edge to reset)'],
   ]],
   ['Tools', [
     ['Up / Down', 'Move between tools'],
@@ -3091,6 +3092,68 @@ document.addEventListener('drop', async (e) => {
   }
   addProjectDialog(p);
 });
+
+// ---- resizable details pane
+// Drag the handle on its left edge, or focus it and use the arrow keys
+// (Shift for bigger steps, Home/End for narrowest/widest). Double-click or
+// Enter resets it. The chosen width is remembered on this PC; a narrow window
+// shrinks the pane but keeps the choice for when there's room again.
+const DETAIL_DEFAULT = 348;
+const DETAIL_MIN = 280;
+const detailMax = () => Math.max(DETAIL_MIN, Math.min(760, window.innerWidth - 236 - 780)); // keep the tabs and asset list usable
+let detailPreferred = Number(uiPref('detailWidth', DETAIL_DEFAULT)) || DETAIL_DEFAULT;
+let detailWidth = DETAIL_DEFAULT;
+function applyDetailWidth(w) {
+  detailWidth = Math.round(Math.min(detailMax(), Math.max(DETAIL_MIN, w)));
+  document.documentElement.style.setProperty('--detail-w', `${detailWidth}px`);
+  const rz = $('#detail-resizer');
+  if (rz) {
+    rz.setAttribute('aria-valuenow', String(detailWidth));
+    rz.setAttribute('aria-valuemin', String(DETAIL_MIN));
+    rz.setAttribute('aria-valuemax', String(detailMax()));
+  }
+}
+function chooseDetailWidth(w) {
+  applyDetailWidth(w);
+  detailPreferred = detailWidth;
+  setUiPref('detailWidth', detailPreferred);
+}
+applyDetailWidth(detailPreferred);
+window.addEventListener('resize', () => applyDetailWidth(detailPreferred));
+(() => {
+  const rz = $('#detail-resizer');
+  if (!rz) return;
+  rz.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    try { rz.setPointerCapture(e.pointerId); } catch { /* keeps working without capture */ }
+    const startX = e.clientX;
+    const startW = detailWidth;
+    rz.classList.add('dragging');
+    document.body.classList.add('resizing-detail');
+    const move = (ev) => applyDetailWidth(startW + (startX - ev.clientX)); // handle is on the left: dragging left widens
+    const end = () => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', end);
+      window.removeEventListener('pointercancel', end);
+      rz.classList.remove('dragging');
+      document.body.classList.remove('resizing-detail');
+      chooseDetailWidth(detailWidth);
+    };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', end);
+    window.addEventListener('pointercancel', end);
+  });
+  rz.addEventListener('dblclick', () => chooseDetailWidth(DETAIL_DEFAULT));
+  rz.addEventListener('keydown', (e) => {
+    const step = e.shiftKey ? 64 : 16;
+    const to = { ArrowLeft: detailWidth + step, ArrowRight: detailWidth - step, Home: DETAIL_MIN, End: detailMax(), Enter: DETAIL_DEFAULT }[e.key];
+    if (to == null) return;
+    e.preventDefault();
+    e.stopPropagation();
+    chooseDetailWidth(to);
+  });
+})();
 
 // ----------------------------------------------------------------------- boot
 document.addEventListener('keydown', (e) => {
