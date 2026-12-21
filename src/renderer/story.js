@@ -231,11 +231,12 @@ function assetLinks(rels, onChange) {
     } }, rels.length ? 'Link more assets…' : 'Link assets…'));
 }
 
-function pickAssets(current) {
+// opts.single: pick one (returns [rel] or []); opts.title; opts.images: images first.
+function pickAssets(current, opts = {}) {
   const chosen = new Set(current);
-  const items = buildItems().filter((i) => i.kind === 'file');
+  const items = buildItems().filter((i) => i.kind === 'file' && (!opts.images || IMAGE_EXTS.has(i.ext)));
   if (!items.length) {
-    toast('No assets found yet: scan the project first (Rescan).', true);
+    toast(opts.images ? 'No images found in the project yet (PNG, JPG and similar).' : 'No assets found yet: scan the project first (Rescan).', true);
     return Promise.resolve(null);
   }
   const listBox = h('div', { class: 'story-pick-list' });
@@ -245,14 +246,18 @@ function pickAssets(current) {
     const hits = items.filter((i) => words.every((w) => i.rel.toLowerCase().includes(w)));
     hits.sort((a, b) => Number(chosen.has(b.rel)) - Number(chosen.has(a.rel)) || ART_ORDER.indexOf(a.category) - ART_ORDER.indexOf(b.category) || a.rel.localeCompare(b.rel));
     listBox.replaceChildren(...hits.slice(0, 200).map((i) => {
-      const cb = h('input', { type: 'checkbox', checked: chosen.has(i.rel), onchange: (e) => { if (e.target.checked) chosen.add(i.rel); else chosen.delete(i.rel); count.textContent = `${chosen.size} linked`; } });
+      const cb = h('input', { type: opts.single ? 'radio' : 'checkbox', name: opts.single ? 'pick-one' : null, checked: chosen.has(i.rel), onchange: (e) => {
+        if (opts.single) chosen.clear();
+        if (e.target.checked) chosen.add(i.rel); else chosen.delete(i.rel);
+        count.textContent = opts.single ? (chosen.size ? [...chosen][0] : 'None chosen') : `${chosen.size} linked`;
+      } });
       return h('label', { class: 'story-pick-row' }, cb, h('div', { class: 'story-pick-thumb' }, thumbFor(i)), h('div', { class: 'ellipsis' }, h('div', { class: 'ellipsis' }, i.name), h('div', { class: 'muted ellipsis', style: 'font-size:11px' }, i.rel)));
     }), hits.length > 200 ? h('div', { class: 'muted', style: 'padding:8px' }, `${hits.length - 200} more: type to narrow down.`) : '', hits.length ? '' : h('div', { class: 'muted', style: 'padding:8px' }, 'No matching assets.'));
   };
   const search = h('input', { type: 'search', placeholder: 'Search assets by name or folder', 'data-no-enter': '1', oninput: (e) => draw(e.target.value) });
-  count.textContent = `${chosen.size} linked`;
+  count.textContent = opts.single ? (chosen.size ? [...chosen][0] : 'None chosen') : `${chosen.size} linked`;
   draw('');
-  return modal({ title: 'Link assets', wide: true, body: h('div', null, search, listBox, count), actions: [{ label: 'Cancel', value: null }, { label: 'Done', primary: true, onClick: () => [...chosen] }] });
+  return modal({ title: opts.title || 'Link assets', wide: true, body: h('div', null, search, listBox, count), actions: [{ label: 'Cancel', value: null }, { label: 'Done', primary: true, onClick: () => [...chosen] }] });
 }
 
 function pickEntries(current, { types, title } = {}) {
@@ -411,6 +416,7 @@ function entryEditor(st, d, e) {
   const events = d.timeline.filter((x) => x.entries.includes(e.id));
   const graphs = d.graphs.filter((g) => g.nodes.some((n) => n.speaker === e.id));
   const backlinks = d.entries.filter((x) => x.id !== e.id && x.links.includes(e.id) && !e.links.includes(x.id));
+  const achs = achievementsFor(e.id);
   return h('div', { class: 'story-form' },
     h('div', { class: 'row story-form-head' },
       h('span', { class: 'story-type-pill', style: `--dot:${t.color}` }, t.one),
@@ -437,8 +443,9 @@ function entryEditor(st, d, e) {
       h('div', { class: 'field' }, h('span', { class: 'story-label' }, 'Related entries'), entryLinks(e.links, (v) => { e.links = v.filter((id) => id !== e.id); storyChanged(); renderMain(); }, { title: `Related to ${entryName(e)}` }),
         backlinks.length ? h('div', { class: 'muted', style: 'margin-top:6px;font-size:12px' }, 'Linked from: ', backlinks.map((x) => entryChip(d, x.id))) : null),
       h('div', { class: 'field' }, h('span', { class: 'story-label' }, 'Tags'), tagEditor(e.tags, (tag) => { if (!e.tags.includes(tag)) e.tags.push(tag); storyChanged(); renderMain(); }, (tag) => { e.tags = e.tags.filter((x) => x !== tag); storyChanged(); renderMain(); }))),
-    scenes.length || events.length || graphs.length
+    scenes.length || events.length || graphs.length || achs.length
       ? h('div', { class: 'field story-appears' }, h('span', { class: 'story-label' }, 'Appears in'),
+        achs.map((x) => h('button', { class: 'linklike', onclick: () => openAchievement(x.id) }, `Achievement: ${achTitle(x)}`)),
         scenes.map(([b, n]) => h('button', { class: 'linklike', onclick: () => { st.sub = 'outline'; st.sel.outline = b.id; renderMain(); } }, `${outlineLabel(b, n)}: ${blockTitle(b)}`)),
         events.map((x) => h('button', { class: 'linklike', onclick: () => { st.sub = 'timeline'; st.sel.timeline = x.id; renderMain(); } }, `Timeline: ${x.when ? x.when + ', ' : ''}${x.title || 'Untitled event'}`)),
         graphs.map((g) => h('button', { class: 'linklike', onclick: () => { st.sub = 'dialogue'; st.sel.graph = g.id; renderMain(); } }, `${g.kind === 'quest' ? 'Quest' : 'Dialogue'}: ${g.name || 'Untitled'}`)))
@@ -552,6 +559,7 @@ function blockEditor(st, d, b, num, shift) {
   };
   const graph = d.graphs.find((g) => g.id === b.graph);
   const events = d.timeline.filter((x) => x.scene === b.id);
+  const achs = achievementsFor(b.id);
   return h('div', { class: 'story-form' },
     h('div', { class: 'row story-form-head' },
       h('span', { class: 'story-type-pill' }, outlineLabel(b, num)),
@@ -592,6 +600,8 @@ function blockEditor(st, d, b, num, shift) {
             renderMain();
           } }, h('option', { value: '' }, 'None'), d.graphs.map((g) => h('option', { value: g.id }, `${g.name || 'Untitled'} (${g.kind})`)), h('option', { value: '__new' }, 'New dialogue…')),
           graph ? h('button', { class: 'btn small', style: 'flex:none', onclick: () => { st.sub = 'dialogue'; st.sel.graph = graph.id; renderMain(); } }, 'Open') : null)),
+      achs.length ? h('div', { class: 'field' }, h('span', { class: 'story-label' }, 'Achievements'),
+        achs.map((x) => h('button', { class: 'linklike', style: 'display:block', onclick: () => openAchievement(x.id) }, achTitle(x)))) : null,
       events.length ? h('div', { class: 'field' }, h('span', { class: 'story-label' }, 'Reveals'),
         events.map((x) => h('button', { class: 'linklike', style: 'display:block', onclick: () => { st.sub = 'timeline'; st.sel.timeline = x.id; renderMain(); } }, `${x.when ? x.when + ': ' : ''}${x.title || 'Untitled event'}`))) : null));
 }
@@ -1024,7 +1034,9 @@ function graphInspector(st, d, g, removeSelected) {
         storyInput(e, 'cond', { placeholder: from.type === 'check' ? 'has_key, or else' : 'met_mira' }, redrawEdge)));
   }
   const p = graphProblems(g);
+  const achs = achievementsFor(g.id);
   return h('div', { class: 'graph-inspector muted' },
+    achs.length ? h('div', { class: 'field' }, h('span', { class: 'story-label' }, 'Achievements'), achs.map((x) => h('button', { class: 'linklike', style: 'display:block', onclick: () => openAchievement(x.id) }, achTitle(x)))) : null,
     h('p', null, 'Select a box or an arrow to edit it.'),
     h('ul', { class: 'graph-help' },
       h('li', null, 'Drag a box to move it.'),
@@ -1154,7 +1166,9 @@ function storyUsesOf(rel) {
   if (!st || !st.data) return [];
   const d = st.data;
   const nums = outlineNumbers(d.outline);
+  const ach = achOf(state.pid);
   return [
+    ...(ach && ach.data ? ach.data.items.filter((x) => x.icon === rel || x.iconLocked === rel).map((x) => ({ label: `Achievement icon: ${achTitle(x)}`, open: () => openAchievement(x.id) })) : []),
     ...d.entries.filter((e) => e.assets.includes(rel)).map((e) => ({ label: `${STORY_TYPES[e.type].one}: ${entryName(e)}`, open: () => { state.view = 'story'; openEntry(e.id); } })),
     ...d.outline.map((b, i) => [b, i]).filter(([b]) => b.assets.includes(rel)).map(([b, i]) => ({ label: `${outlineLabel(b, nums[i])}: ${blockTitle(b)}`, open: () => { st.sub = 'outline'; st.sel.outline = b.id; state.view = 'story'; render(); } })),
   ];

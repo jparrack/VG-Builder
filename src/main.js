@@ -403,6 +403,9 @@ const handlers = {
   'story:get': (id) => store.getStory(id),
   'story:save': (id, data, opts) => store.saveStory(id, data, { force: !!(opts && opts.force) }),
   'story:check': (id) => store.checkStory(id),
+  'achievements:get': (id) => store.getData(id, 'achievements'),
+  'achievements:save': (id, data, opts) => store.saveData(id, 'achievements', data, { force: !!(opts && opts.force) }),
+  'achievements:check': (id) => store.checkData(id, 'achievements'),
   // Import Obsidian notes: the picker and the reading both happen here, so the
   // page never hands the main process an arbitrary path.
   'gdd:import': async (kind) => {

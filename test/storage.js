@@ -158,6 +158,18 @@ const backup = require('../src/backup');
   assert.ok(!forcedStory.conflict);
   assert.equal((await pcA.getStory(id)).entries[0].summary, 'B forced', 'Keep my version wins');
 
+  // --- Achievements: same rules, own file.
+  const ach = await pcA.saveData(id, 'achievements', { items: [{ title: 'First delivery', apiName: 'ACH_FIRST', points: 5000, grade: 'diamond', icon: 'art\\ach.png', story: ['mira'], target: -3 }] });
+  assert.deepEqual([ach.items[0].points, ach.items[0].grade, ach.items[0].icon, ach.items[0].target, ach.items[0].status], [1000, '', 'art/ach.png', 0, 'idea'], 'cleaned');
+  assert.ok(fs.existsSync(path.join(share, SHARED_DIR, 'projects', id, 'achievements.json')));
+  assert.equal((await pcB.getData(id, 'achievements')).items[0].apiName, 'ACH_FIRST');
+  await pcA.saveData(id, 'achievements', { items: [{ ...ach.items[0], title: 'First parcel' }] });
+  assert.equal((await pcB.checkData(id, 'achievements')).changed, true);
+  assert.equal((await pcB.checkData(id, 'story')).changed, false, 'kinds are tracked separately');
+  const keptAch = await pcB.saveData(id, 'achievements', { items: [] });
+  assert.equal(keptAch.items[0].title, 'First parcel');
+  assert.ok(keptAch.conflict);
+
   // --- Back to local: the project folder has the latest data.
   await pcA.setStorage({ mode: 'local' });
   const local = JSON.parse(fs.readFileSync(path.join(projA, '.vgbuilder', 'project.json'), 'utf8'));
@@ -173,6 +185,7 @@ const backup = require('../src/backup');
   const b1 = await backup.createBackup(pcA, { appVersion: 't' });
   assert.ok(fs.existsSync(path.join(b1.path, 'projects', id, 'gdd.json')));
   assert.ok(fs.existsSync(path.join(b1.path, 'projects', id, 'story.json')), 'the story is backed up');
+  assert.ok(fs.existsSync(path.join(b1.path, 'projects', id, 'achievements.json')), 'achievements are backed up');
   assert.equal(JSON.parse(fs.readFileSync(path.join(b1.path, 'app.json'), 'utf8')).installed, undefined, 'PC scan cache not backed up');
   await pcA.updateAssets(id, ['hero.png'], { status: 'deprecated', notes: 'oops' });
   for (let i = 0; i < 3; i++) await backup.createBackup(pcA);
@@ -202,6 +215,7 @@ const backup = require('../src/backup');
   assert.equal((await pcC.getProject(id)).assets['hero.png'].notes, 'good');
   assert.equal((await pcC.getGdd(id)).sections[0].body, 'A after reload');
   assert.equal((await pcC.getStory(id)).entries[0].summary, 'B forced', 'the story is restored');
+  assert.equal((await pcC.getData(id, 'achievements')).items[0].title, 'First parcel', 'achievements are restored');
   assert.ok(pcC.config.toolLibrary.some((t) => t.name === 'Blender'), 'tool library restored');
   const r3 = await backup.restoreBackup(pcC, good.path, { projects: [{ id: 'nope' }] });
   assert.equal(r3.errors.length, 1);

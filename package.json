@@ -7,7 +7,7 @@
   "private": true,
   "scripts": {
     "start": "electron .",
-    "check": "node --check src/main.js && node --check src/preload.js && node --check src/store.js && node --check src/scanner.js && node --check src/installed.js && node --check src/installer.js && node --check src/backup.js && node --check src/updater.js && node --check src/obsidian.js && node --check src/golem.js && node --check src/gddcopy.js && node --check src/quickedit.js && node --check src/shellmenu.js && node --check src/renderer/common.js && node --check src/renderer/story.js && node --check src/renderer/app.js && node --check src/renderer/quick.js",
+    "check": "node --check src/main.js && node --check src/preload.js && node --check src/store.js && node --check src/scanner.js && node --check src/installed.js && node --check src/installer.js && node --check src/backup.js && node --check src/updater.js && node --check src/obsidian.js && node --check src/golem.js && node --check src/gddcopy.js && node --check src/quickedit.js && node --check src/shellmenu.js && node --check src/renderer/common.js && node --check src/renderer/story.js && node --check src/renderer/achievements.js && node --check src/renderer/app.js && node --check src/renderer/quick.js",
     "test": "node test/smoke.js && node test/storage.js && node test/installed.js && node test/updater.js && node test/obsidian.js && node test/golem.js && node test/gddcopy.js && node test/quickedit.js",
     "package": "node scripts/package-win.js",
     "package:arm64": "node scripts/package-win.js --arch arm64"

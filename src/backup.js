@@ -36,11 +36,12 @@ async function createBackup(store, { reason = 'manual', appVersion = '' } = {}) 
 
   const projects = [];
   for (const p of store.config.projects) {
-    const entry = { id: p.id, root: p.root, name: path.basename(p.root), hasGdd: false, hasStory: false };
+    const entry = { id: p.id, root: p.root, name: path.basename(p.root), hasGdd: false, hasStory: false, hasAchievements: false };
     try {
       const project = await store.enqueue(p.id, () => store.readDoc(p.id, 'project'));
       const gdd = await store.enqueue(p.id + ':gdd', () => store.readDoc(p.id, 'gdd'));
       const story = await store.enqueue(p.id + ':story', () => store.readDoc(p.id, 'story'));
+      const achievements = await store.enqueue(p.id + ':achievements', () => store.readDoc(p.id, 'achievements'));
       if (project == null) throw new Error('No VG Builder data yet');
       try {
         entry.name = JSON.parse(project).name || entry.name;
@@ -53,6 +54,10 @@ async function createBackup(store, { reason = 'manual', appVersion = '' } = {}) 
       if (story != null) {
         await writeTextAtomic(path.join(tmp, 'projects', p.id, 'story.json'), story);
         entry.hasStory = true;
+      }
+      if (achievements != null) {
+        await writeTextAtomic(path.join(tmp, 'projects', p.id, 'achievements.json'), achievements);
+        entry.hasAchievements = true;
       }
     } catch (e) {
       entry.error = e.message;
@@ -137,6 +142,7 @@ async function restoreBackup(store, snapPath, opts, { appVersion = '' } = {}) {
       const projectText = await readText(path.join(snap, 'projects', info.id, 'project.json'));
       const gddText = info.hasGdd ? await readText(path.join(snap, 'projects', info.id, 'gdd.json')) : null;
       const storyText = info.hasStory ? await readText(path.join(snap, 'projects', info.id, 'story.json')) : null;
+      const achievementsText = info.hasAchievements ? await readText(path.join(snap, 'projects', info.id, 'achievements.json')) : null;
       if (projectText == null) throw new Error('The backup is missing its data.');
       if (!store.config.projects.some((p) => p.id === info.id)) {
         if (!want.root) throw new Error('Choose the folder for this project.');
@@ -147,7 +153,7 @@ async function restoreBackup(store, snapPath, opts, { appVersion = '' } = {}) {
         store.config.projects.push({ id: info.id, root });
         await store.saveConfig();
       }
-      await store.replaceProjectData(info.id, projectText, gddText, `Restored from the backup of ${when} (${manifest.pc})`, storyText);
+      await store.replaceProjectData(info.id, projectText, gddText, `Restored from the backup of ${when} (${manifest.pc})`, storyText, achievementsText);
       report.projects.push(info.name);
     } catch (e) {
       report.errors.push(`${(info && info.name) || want.id}: ${e.message}`);

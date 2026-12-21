@@ -124,6 +124,12 @@ Still open:
   variables list for conditions and effects; export to engine formats
   (Ink, Yarn Spinner, Dialogic); voice-line asset per dialogue line;
   portraits in the bible list.
+- ~~**Achievements**~~ done in 0.10.1: an Achievements tab with platform
+  fields (API name, icons, points, trophy grade, hidden), progress and
+  unlock rules, missable notes, story links, status, checks, and CSV/JSON
+  export. Follow-ups: export in the exact formats Steamworks, Xbox Partner
+  Center and PlayStation trophy tools accept; icon size checks per platform;
+  localized titles and descriptions.
 - Ideas not started:
   - Duplicate detection (identical files in several folders).
   - Per-asset change history from the Activity log.

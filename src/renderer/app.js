@@ -371,12 +371,15 @@ async function openProject(id) {
   refreshProjects().then(renderSidebar).catch(() => {});
   flushGdd();
   flushStory();
+  flushAchievements();
   state.gdd = null;
   state.story = null;
+  state.ach = null;
   state.page = 'project';
   if (state.pid !== id) state.undo = [];
   state.pid = id;
   loadStory(id); // in the background: the asset pane's "In the story" and Insert… use it
+  loadAchievements(id);
   state.meta = null;
   state.scan = null;
   state.selected.clear();
@@ -1061,7 +1064,7 @@ async function restoreDialog() {
         const here = onPc.has(p.id);
         const folder = h('span', { class: 'mono ellipsis muted', style: 'font-size:11px' }, here ? '' : roots[p.id] || 'Not on this PC: choose its folder');
         return h('div', { class: 'restore-row' },
-          h('label', { class: 'check', style: 'margin:0;flex:1;min-width:0' }, cb, h('span', null, p.name, h('span', { class: 'muted' }, ' · ' + ['notes', p.hasGdd ? 'design doc' : null, p.hasStory ? 'story' : null].filter(Boolean).join(' + ')))),
+          h('label', { class: 'check', style: 'margin:0;flex:1;min-width:0' }, cb, h('span', null, p.name, h('span', { class: 'muted' }, ' · ' + ['notes', p.hasGdd ? 'design doc' : null, p.hasStory ? 'story' : null, p.hasAchievements ? 'achievements' : null].filter(Boolean).join(' + ')))),
           here ? null : [folder, h('button', { class: 'btn small', onclick: async () => {
             const d = await guard(() => api.pickFolder());
             if (d) { roots[p.id] = d; cb.checked = true; folder.textContent = d; }
@@ -1316,7 +1319,7 @@ async function manualToolDialog(existing) {
   }
 }
 
-const VIEWS = [['overview', 'Overview'], ['mywork', 'My work'], ['design', 'Design Doc'], ['story', 'Story'], ['assets', 'Assets'], ['tools', 'Tools'], ['credits', 'Credits & Licenses'], ['activity', 'Activity'], ['settings', 'Project settings']];
+const VIEWS = [['overview', 'Overview'], ['mywork', 'My work'], ['design', 'Design Doc'], ['story', 'Story'], ['achievements', 'Achievements'], ['assets', 'Assets'], ['tools', 'Tools'], ['credits', 'Credits & Licenses'], ['activity', 'Activity'], ['settings', 'Project settings']];
 
 function renderMain() {
   const main = $('#main');
@@ -1344,10 +1347,10 @@ function renderMain() {
     h('button', { class: 'btn', disabled: state.scanning, onclick: () => rescan() }, state.scanning ? 'Scanning…' : 'Rescan'));
   const openMine = myOpenWork().length;
   const tabs = h('div', { class: 'tabs' }, VIEWS.map(([k, label]) =>
-    h('button', { class: 'tab' + (state.view === k ? ' active' : ''), onclick: () => { flushGdd(); flushStory(); state.view = k; render(); } }, label,
+    h('button', { class: 'tab' + (state.view === k ? ' active' : ''), onclick: () => { flushGdd(); flushStory(); flushAchievements(); state.view = k; render(); } }, label,
       k === 'mywork' && openMine ? h('span', { class: 'tab-count', title: `${openMine} open asset${openMine === 1 ? '' : 's'} assigned to you` }, openMine) : null)));
-  const content = h('div', { class: 'content' + (state.view === 'design' || state.view === 'story' ? ' content-gdd' : '') });
-  const view = { overview: viewOverview, mywork: viewMyWork, design: viewDesign, story: viewStory, assets: viewAssets, tools: viewTools, credits: viewCredits, activity: viewActivity, settings: viewSettings }[state.view];
+  const content = h('div', { class: 'content' + (['design', 'story', 'achievements'].includes(state.view) ? ' content-gdd' : '') });
+  const view = { overview: viewOverview, mywork: viewMyWork, design: viewDesign, story: viewStory, achievements: viewAchievements, assets: viewAssets, tools: viewTools, credits: viewCredits, activity: viewActivity, settings: viewSettings }[state.view];
   content.append(...[].concat(view()).filter((n) => n != null && n !== false)); // append(null) would print "null"
   const prevScroll = main.querySelector('.content') && state.view === main.dataset.view ? main.querySelector('.content').scrollTop : 0;
   main.dataset.view = state.view;
@@ -2911,6 +2914,10 @@ function viewDesign() {
             heading: '### ',
             date: new Date().toLocaleDateString(),
           };
+          if (v === 'achievements') {
+            if (!achOf(state.pid) || !achOf(state.pid).data) return toast('The achievements are still loading. Try again in a moment.', true);
+            return insertAtCursor(body, achievementsMarkdown());
+          }
           if (v.startsWith('story-')) {
             const sd = storyOf(state.pid) && storyOf(state.pid).data;
             if (!sd) return toast('The story is still loading. Try again in a moment.', true);
@@ -2928,6 +2935,7 @@ function viewDesign() {
           h('option', { value: 'story-factions' }, 'Factions (Story)'),
           h('option', { value: 'story-outline' }, 'Plot outline (Story)'),
           h('option', { value: 'story-timeline' }, 'Timeline (Story)'),
+          h('option', { value: 'achievements' }, 'Achievements list'),
           h('option', { value: 'check' }, 'Checklist item'),
           h('option', { value: 'table' }, 'Table'),
           h('option', { value: 'heading' }, 'Sub-heading'),
@@ -3061,7 +3069,8 @@ document.addEventListener('keydown', (e) => {
     e.preventDefault();
     flushGdd();
     flushStory();
-  } else if (e.ctrlKey && e.key.toLowerCase() === 'f' && state.pid && state.view !== 'design' && state.view !== 'story') {
+    flushAchievements();
+  } else if (e.ctrlKey && e.key.toLowerCase() === 'f' && state.pid && !['design', 'story', 'achievements'].includes(state.view)) {
     e.preventDefault();
     if (state.view !== 'assets') { state.view = 'assets'; render(); }
     $('#search') && $('#search').focus();
@@ -3073,7 +3082,7 @@ document.addEventListener('keydown', (e) => {
     state.selected.clear();
     state.toolSel = null;
     render();
-  } else if (e.ctrlKey && !e.shiftKey && e.key.toLowerCase() === 'z' && state.page === 'project' && state.view !== 'design' && state.view !== 'story' && !/INPUT|TEXTAREA/.test(document.activeElement.tagName)) {
+  } else if (e.ctrlKey && !e.shiftKey && e.key.toLowerCase() === 'z' && state.page === 'project' && !['design', 'story', 'achievements'].includes(state.view) && !/INPUT|TEXTAREA/.test(document.activeElement.tagName)) {
     // Text fields keep their own undo; elsewhere Ctrl+Z undoes the last batch edit.
     e.preventDefault();
     undoBatch();

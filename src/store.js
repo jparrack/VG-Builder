@@ -55,9 +55,9 @@ const fileStamp = (d = new Date()) => {
 const withTimeout = (promise, ms) => Promise.race([promise, new Promise((_, reject) => setTimeout(() => reject(new Error('Timed out')), ms))]);
 const metaPath = (root) => path.join(root, META_DIR, META_FILE);
 // Per-project data files in .vgbuilder (and in the shared folder).
-const DOC_KINDS = ['project', 'gdd', 'story'];
-const DOC_FILES = { gdd: 'gdd.json', story: 'story.json' }; // project: META_FILE
-const DOC_LABELS = { gdd: 'The design doc', story: 'The story' };
+const DOC_KINDS = ['project', 'gdd', 'story', 'achievements'];
+const DOC_FILES = { gdd: 'gdd.json', story: 'story.json', achievements: 'achievements.json' }; // project: META_FILE
+const DOC_LABELS = { gdd: 'The design doc', story: 'The story', achievements: 'The achievements list' };
 const queueKey = (id, kind) => (kind === 'project' ? id : `${id}:${kind}`);
 const samePath = (a, b) => path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase();
 
@@ -261,6 +261,7 @@ class Store extends EventEmitter {
     this.cacheSig = new Map(); // id -> shared project.json signature the cache was read at
     this.gddBase = new Map(); // id -> hash of the design doc as last loaded/saved here
     this.storyBase = new Map(); // the same for the Story Builder
+    this.achievementsBase = new Map(); // and for achievements
     this.queues = new Map();
     this.onlineCheck = null;
   }
@@ -540,6 +541,7 @@ class Store extends EventEmitter {
     this.cacheSig.clear();
     this.gddBase.clear();
     this.storyBase.clear();
+    this.achievementsBase.clear();
     await Promise.all([this.saveConfig(), this.saveState()]);
     this.emit('status');
     return report;
@@ -570,7 +572,7 @@ class Store extends EventEmitter {
   }
 
   // Replace a project's data wholesale (restore from backup).
-  async replaceProjectData(id, projectText, gddText, note, storyText) {
+  async replaceProjectData(id, projectText, gddText, note, storyText, achievementsText) {
     await this.enqueue(id, async () => {
       const meta = normalizeProject(parseJson(projectText, 'project.json'));
       meta.id = id;
@@ -588,6 +590,11 @@ class Store extends EventEmitter {
       parseJson(storyText, 'story.json');
       await this.enqueue(id + ':story', () => this.writeDoc(id, 'story', storyText));
       this.storyBase.set(id, sha1(storyText));
+    }
+    if (achievementsText != null) {
+      parseJson(achievementsText, 'achievements.json');
+      await this.enqueue(id + ':achievements', () => this.writeDoc(id, 'achievements', achievementsText));
+      this.achievementsBase.set(id, sha1(achievementsText));
     }
   }
 
@@ -1115,42 +1122,51 @@ class Store extends EventEmitter {
     });
   }
 
-  // ---- Story Builder (.vgbuilder/story.json): same rules as the design doc.
-  async getStory(id) {
-    const text = await this.enqueue(id + ':story', () => this.readDoc(id, 'story'));
-    this.storyBase.set(id, text == null ? null : sha1(text));
-    return text == null ? null : cleanStory(parseJson(text, 'story.json'), false);
+  // ---- Story Builder (story.json) and achievements (achievements.json):
+  // same rules as the design doc. A newer version saved elsewhere is kept and
+  // returned with `conflict` (ours goes to a copy), unless force.
+  async getData(id, kind) {
+    const text = await this.enqueue(queueKey(id, kind), () => this.readDoc(id, kind));
+    this.dataBase(kind).set(id, text == null ? null : sha1(text));
+    return text == null ? null : DATA_CLEAN[kind](parseJson(text, DOC_FILES[kind]), false);
   }
 
-  async checkStory(id) {
-    if (!this.storyBase.has(id)) return { changed: false, hash: null };
-    const text = await this.enqueue(id + ':story', () => this.readDoc(id, 'story'));
+  async checkData(id, kind) {
+    if (!this.dataBase(kind).has(id)) return { changed: false, hash: null };
+    const text = await this.enqueue(queueKey(id, kind), () => this.readDoc(id, kind));
     const hash = text == null ? null : sha1(text);
-    return { changed: hash !== this.storyBase.get(id), hash };
+    return { changed: hash !== this.dataBase(kind).get(id), hash };
   }
 
-  // Like saveGdd: a newer version saved elsewhere is kept and returned with
-  // `conflict` (ours goes to a copy), unless force.
-  async saveStory(id, data, { force = false } = {}) {
-    const clean = cleanStory(data, true);
-    return this.enqueue(id + ':story', async () => {
+  async saveData(id, kind, data, { force = false } = {}) {
+    const clean = DATA_CLEAN[kind](data, true);
+    const base = this.dataBase(kind);
+    return this.enqueue(queueKey(id, kind), async () => {
       const shared = this.isShared() && (await this.isOnline());
-      if (!force && this.storyBase.has(id) && (shared || !this.isShared())) {
-        const current = await this.readDoc(id, 'story');
-        if (current != null && sha1(current) !== this.storyBase.get(id)) {
-          const newer = cleanStory(parseJson(current, 'story.json'), false);
-          const file = shared ? this.sharedFile(id, 'story') : this.localFile(id, 'story');
-          const copy = await this.keepConflictCopy(file, toText(clean), 'The story', (c) => `The story was saved somewhere else while you were editing it here. The newer version is shown; your version is saved as ${c}`);
-          this.storyBase.set(id, sha1(current));
+      if (!force && base.has(id) && (shared || !this.isShared())) {
+        const current = await this.readDoc(id, kind);
+        if (current != null && sha1(current) !== base.get(id)) {
+          const newer = DATA_CLEAN[kind](parseJson(current, DOC_FILES[kind]), false);
+          const file = shared ? this.sharedFile(id, kind) : this.localFile(id, kind);
+          const what = DOC_LABELS[kind];
+          const copy = await this.keepConflictCopy(file, toText(clean), what, (c) => `${what} was saved somewhere else while you were editing here. The newer version is shown; your version is saved as ${c}`);
+          base.set(id, sha1(current));
           return { ...newer, conflict: copy };
         }
       }
       const text = toText(clean);
-      await this.writeDoc(id, 'story', text);
-      this.storyBase.set(id, sha1(text));
+      await this.writeDoc(id, kind, text);
+      base.set(id, sha1(text));
       return clean;
     });
   }
+
+  dataBase(kind) {
+    return kind === 'story' ? this.storyBase : this.achievementsBase;
+  }
+  getStory(id) { return this.getData(id, 'story'); }
+  checkStory(id) { return this.checkData(id, 'story'); }
+  saveStory(id, data, opts) { return this.saveData(id, 'story', data, opts); }
 
   async recordScan(id, count) {
     const meta = await this.getProject(id);
@@ -1225,6 +1241,39 @@ function cleanStory(d, stampNow) {
   };
 }
 
+// ---- Achievements data
+const ACH_TYPES = ['story', 'progression', 'collection', 'skill', 'exploration', 'misc'];
+const ACH_STATUS = ['idea', 'designed', 'implemented', 'tested'];
+const ACH_GRADES = ['', 'bronze', 'silver', 'gold', 'platinum'];
+function cleanAchievements(d, stampNow) {
+  d = d && typeof d === 'object' ? d : {};
+  return {
+    updatedAt: stampNow ? new Date().toISOString() : str(d.updatedAt),
+    items: list(d.items, 1000, (a) => ({
+      id: str(a.id, 100) || uid(),
+      apiName: str(a.apiName, 100),
+      title: str(a.title, 200),
+      description: str(a.description, 1000),
+      hidden: !!a.hidden,
+      hiddenDescription: str(a.hiddenDescription, 1000),
+      type: ACH_TYPES.includes(a.type) ? a.type : 'misc',
+      status: ACH_STATUS.includes(a.status) ? a.status : 'idea',
+      points: Math.max(0, Math.min(1000, num(a.points))),
+      grade: ACH_GRADES.includes(a.grade) ? a.grade : '',
+      icon: str(a.icon, 1000).replace(/\\/g, '/'),
+      iconLocked: str(a.iconLocked, 1000).replace(/\\/g, '/'),
+      stat: str(a.stat, 200),
+      target: Math.max(0, Math.min(1e9, num(a.target))),
+      unlock: str(a.unlock, 20000),
+      missable: !!a.missable,
+      missableNote: str(a.missableNote, 2000),
+      story: ids(a.story),
+      notes: str(a.notes, 20000),
+    })),
+  };
+}
+const DATA_CLEAN = { story: (d, stamp) => cleanStory(d, stamp), achievements: (d, stamp) => cleanAchievements(d, stamp) };
+
 function cleanGdd(doc, stampNow) {
   return {
     title: str(doc && doc.title, 300),
@@ -1233,4 +1282,4 @@ function cleanGdd(doc, stampNow) {
   };
 }
 
-module.exports = { cleanStory, Store, defaultUserName, META_DIR, SHARED_DIR, samePath, THEMES, ZOOMS, readText, readJson, writeTextAtomic, writeJsonAtomic, fileStamp, pcName, withTimeout };
+module.exports = { cleanStory, cleanAchievements, Store, defaultUserName, META_DIR, SHARED_DIR, samePath, THEMES, ZOOMS, readText, readJson, writeTextAtomic, writeJsonAtomic, fileStamp, pcName, withTimeout };
