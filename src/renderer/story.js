@@ -1,0 +1,1161 @@
+'use strict';
+/* global window, document */
+// Story Builder: the Story tab. Four parts, saved together in
+// .vgbuilder/story.json (shared folder and backups like the design doc):
+//   Bible     characters, locations, factions, items, lore; linked assets and entries
+//   Outline   acts > chapters > scenes, with status, cast, assets and dialogue
+//   Timeline  world history in world order, or in the order the player learns it
+//   Dialogue  branching dialogue and quest graphs, play-through, JSON export
+// Loaded before app.js; uses its globals (state, api, h, render…) only when called.
+
+const STORY_TYPES = {
+  character: { label: 'Characters', one: 'Character', color: '#7c6cff' },
+  location: { label: 'Locations', one: 'Location', color: '#3fbf7f' },
+  faction: { label: 'Factions', one: 'Faction', color: '#e6a23c' },
+  item: { label: 'Items', one: 'Item', color: '#3fa7d6' },
+  lore: { label: 'Lore', one: 'Lore', color: '#c86fd6' },
+};
+const STORY_PARTS = { bible: 'Story bible', outline: 'Outline', timeline: 'Timeline', dialogue: 'Dialogue & quests' };
+const LEVELS = ['Act', 'Chapter', 'Scene'];
+const SCENE_STATUS = { idea: 'Idea', draft: 'Draft', done: 'Done' };
+const NODE_LABELS = {
+  dialogue: { start: 'Start', line: 'Line', choice: 'Choice', check: 'Check', set: 'Set', end: 'End' },
+  quest: { start: 'Start', line: 'Objective', choice: 'Player choice', check: 'Check', set: 'Reward / effect', end: 'Complete' },
+};
+const NODE_HELP = {
+  start: 'Where it begins.',
+  line: 'Someone says something (dialogue) or the player has a goal (quest).',
+  choice: 'The player picks one option. Each arrow out of it is an option: name it in the arrow\'s Label.',
+  check: 'Branch on a condition. Put the condition on each arrow, such as has_key, or else.',
+  set: 'Change the game state, such as met_mira = true or give 50 gold.',
+  end: 'The conversation or quest ends here.',
+};
+const NODE_W = 220;
+const nodeW = (n) => (n.type === 'start' || n.type === 'end' ? 130 : NODE_W);
+// "else" reads as "Otherwise"; anything else as "if …".
+const condText = (c, cap) => (/^\s*(else|otherwise)\s*$/i.test(c) ? (cap ? 'Otherwise' : 'otherwise') : `${cap ? 'If' : 'if'} ${c}`);
+
+// ------------------------------------------------------------------ state
+// state.story = { pid, loading, data, dirty, saving, savedAt, timer, remote, dismissedHash, sel: {...} }
+function storyOf(pid) {
+  return state.story && state.story.pid === pid ? state.story : null;
+}
+
+async function loadStory(pid = state.pid) {
+  const st = { pid, loading: true, data: null, dirty: false, saving: false, savedAt: null, timer: null, remote: null, dismissedHash: null, sel: { bible: null, outline: null, timeline: null, graph: null, node: null, edge: null }, typeFilter: '', search: '', order: 'world' };
+  state.story = st;
+  const data = await guard(() => api.story.get(pid));
+  if (state.story !== st) return st;
+  st.loading = false;
+  st.data = data || { entries: [], outline: [], timeline: [], graphs: [] };
+  st.savedAt = data ? data.updatedAt : null;
+  if (state.view === 'story' && state.pid === pid) renderMain();
+  if (state.view === 'assets' && state.pid === pid) renderDetail();
+  return st;
+}
+// The story for the open project, loading it if needed (for Insert… and the asset pane).
+async function storyData(pid = state.pid) {
+  const st = storyOf(pid);
+  if (st && !st.loading) return st.data;
+  return (await loadStory(pid)).data;
+}
+
+function storyChanged() {
+  const st = state.story;
+  if (!st || !st.data) return;
+  if (st.remote && !st.dirty) setTimeout(drawStoryBanner);
+  st.dirty = true;
+  updateStoryStatus();
+  clearTimeout(st.timer);
+  if (!st.remote) st.timer = setTimeout(flushStory, 800);
+}
+
+// force: keep this window's version over a newer one.
+function flushStory(opts = {}) {
+  const st = state.story;
+  if (!st || !st.dirty || !st.data) return;
+  clearTimeout(st.timer);
+  st.dirty = false;
+  st.saving = true;
+  updateStoryStatus();
+  const { pid, data } = st;
+  return guard(() => api.story.save(pid, data, { force: !!opts.force })).then((saved) => {
+    st.saving = false;
+    if (saved && saved.conflict) {
+      st.data = { entries: saved.entries, outline: saved.outline, timeline: saved.timeline, graphs: saved.graphs };
+      st.savedAt = saved.updatedAt;
+      st.remote = null;
+      if (state.story === st && state.view === 'story' && state.pid === pid) renderMain();
+      return;
+    }
+    if (saved) st.savedAt = saved.updatedAt;
+    else st.dirty = true;
+    updateStoryStatus();
+  });
+}
+
+function storyStatusText() {
+  const st = state.story;
+  if (!st || !st.data) return '';
+  const d = st.data;
+  const scenes = d.outline.filter((b) => b.level === 2);
+  const done = scenes.filter((b) => b.status === 'done').length;
+  const saved = st.saving ? 'Saving…' : st.remote ? 'Not saved: choose a version above' : st.dirty ? 'Unsaved changes' : st.savedAt ? `Saved ${new Date(st.savedAt).toLocaleTimeString()}` : '';
+  return [plural(d.entries.length, 'entry', 'entries'), `${done}/${scenes.length} scenes done`, plural(d.timeline.length, 'event'), plural(d.graphs.length, 'graph'), saved].filter(Boolean).join(' · ');
+}
+function updateStoryStatus() {
+  const el = $('#story-status');
+  if (el) el.textContent = storyStatusText();
+}
+const plural = (n, one, many) => `${n.toLocaleString()} ${n === 1 ? one : many || one + 's'}`;
+
+// ---- updated somewhere else (another PC with a shared folder, a restore…)
+async function storyCheckRemote() {
+  const st = state.story;
+  if (!st || !st.data || st.loading || st.saving || st.remote || state.view !== 'story' || state.page !== 'project' || st.pid !== state.pid) return;
+  if (document.visibilityState !== 'visible') return;
+  const r = await api.story.check(st.pid).catch(() => null);
+  if (!r || !r.changed || state.story !== st || st.saving) return;
+  const typing = $('.story') && $('.story').contains(document.activeElement) && /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName);
+  if (!st.dirty && !typing) return storyReload('The story was updated from another PC.');
+  if (r.hash === st.dismissedHash) return;
+  clearTimeout(st.timer);
+  st.remote = { hash: r.hash };
+  drawStoryBanner();
+  updateStoryStatus();
+}
+async function storyReload(message) {
+  const st = state.story;
+  const data = await guard(() => api.story.get(st.pid));
+  if (!data || state.story !== st) return;
+  clearTimeout(st.timer);
+  st.data = data;
+  st.dirty = false;
+  st.remote = null;
+  st.savedAt = data.updatedAt;
+  if (state.view === 'story' && state.pid === st.pid) renderMain();
+  if (message) toast(message);
+}
+function drawStoryBanner() {
+  const box = $('#story-remote');
+  if (box) box.replaceChildren(...[storyBanner()].filter(Boolean));
+}
+function storyBanner() {
+  const st = state.story;
+  if (!st || !st.remote) return null;
+  return h('div', { class: 'gdd-remote story-remote', role: 'alert' },
+    h('div', { style: 'flex:1' }, h('strong', null, 'This file has been updated.'), ' ',
+      st.dirty ? 'A newer version of the story was saved on another PC while you were editing. Your changes here aren\'t saved yet.' : 'A newer version of the story was saved on another PC.'),
+    h('button', { class: 'btn small primary', title: 'Show the newer version. Your unsaved changes here are discarded.', onclick: () => storyReload('Showing the newer version.') }, 'Use newer version'),
+    h('button', { class: 'btn small', title: 'Save the version in this window over the newer one.', onclick: () => {
+      st.remote = null;
+      st.dirty = true;
+      drawStoryBanner();
+      flushStory({ force: true });
+      toast('Kept your version.');
+    } }, 'Keep my version'));
+}
+setInterval(storyCheckRemote, 15e3);
+window.addEventListener('focus', () => setTimeout(storyCheckRemote, 300));
+window.addEventListener('beforeunload', () => flushStory());
+
+// ---------------------------------------------------------------- helpers
+const entryById = (d, id) => d.entries.find((e) => e.id === id);
+const entryName = (e) => e.name || `Unnamed ${STORY_TYPES[e.type].one.toLowerCase()}`;
+const blockTitle = (b) => b.title || `Untitled ${LEVELS[b.level].toLowerCase()}`;
+
+function entryChip(d, id, onRemove) {
+  const e = entryById(d, id);
+  if (!e) return null;
+  return h('span', { class: 'chip story-chip', style: `--dot:${STORY_TYPES[e.type].color}` },
+    h('button', { class: 'story-chip-name', title: `Open ${entryName(e)} in the story bible`, onclick: () => openEntry(e.id) }, entryName(e)),
+    onRemove ? h('button', { title: 'Remove', 'aria-label': `Remove ${entryName(e)}`, onclick: onRemove }, '×') : null);
+}
+function openEntry(id) {
+  const st = state.story;
+  st.sub = 'bible';
+  setUiPref('storyPart', 'bible');
+  st.sel.bible = id;
+  st.typeFilter = '';
+  st.search = '';
+  render();
+}
+
+// Numbers: acts "2", chapters "2.3", scenes "2.3.1", or "2.1" for a scene
+// directly in an act (no chapter yet). Counted in order.
+function outlineNumbers(outline) {
+  let act = 0;
+  let ch = 0;
+  let sc = 0;
+  let inChapter = false;
+  return outline.map((b) => {
+    if (b.level === 0) { act++; ch = 0; sc = 0; inChapter = false; return String(act || 1); }
+    if (b.level === 1) { ch++; sc = 0; inChapter = true; return `${act || 1}.${ch}`; }
+    sc++;
+    return inChapter ? `${act || 1}.${ch}.${sc}` : `${act || 1}.${sc}`;
+  });
+}
+const outlineLabel = (b, num) => (b.level === 0 ? `Act ${num}` : b.level === 1 ? `Chapter ${num}` : `Scene ${num}`);
+// A block and everything nested under it.
+function blockEnd(outline, i) {
+  let j = i + 1;
+  while (j < outline.length && outline[j].level > outline[i].level) j++;
+  return j;
+}
+
+function assetByRel(rel) {
+  return buildItems().find((i) => i.kind !== 'external' && i.rel === rel) || null;
+}
+function goToAsset(rel) {
+  flushStory();
+  state.view = 'assets';
+  state.filters = emptyFilters();
+  select1('f:' + rel);
+}
+
+// Linked assets: thumbnails, click to open in Assets.
+function assetLinks(rels, onChange) {
+  return h('div', null,
+    h('div', { class: 'story-assets' }, rels.map((rel) => {
+      const item = assetByRel(rel);
+      return h('div', { class: 'story-asset' + (item ? '' : ' missing'), title: rel },
+        h('button', { class: 'story-asset-open', onclick: () => item && goToAsset(rel), disabled: !item },
+          h('div', { class: 'story-asset-thumb' }, item ? thumbFor(item) : h('span', { class: 'muted' }, '?')),
+          h('div', { class: 'ellipsis' }, rel.split('/').pop()),
+          item ? null : h('div', { class: 'muted', style: 'font-size:11px' }, 'Not found')),
+        h('button', { class: 'btn icon small story-asset-x', title: 'Unlink', 'aria-label': `Unlink ${rel}`, onclick: () => onChange(rels.filter((r) => r !== rel)) }, '×'));
+    })),
+    h('button', { class: 'btn small', onclick: async () => {
+      const picked = await pickAssets(rels);
+      if (picked) onChange(picked);
+    } }, rels.length ? 'Link more assets…' : 'Link assets…'));
+}
+
+function pickAssets(current) {
+  const chosen = new Set(current);
+  const items = buildItems().filter((i) => i.kind === 'file');
+  if (!items.length) {
+    toast('No assets found yet: scan the project first (Rescan).', true);
+    return Promise.resolve(null);
+  }
+  const listBox = h('div', { class: 'story-pick-list' });
+  const count = h('span', { class: 'muted' });
+  const draw = (q) => {
+    const words = q.toLowerCase().split(/\s+/).filter(Boolean);
+    const hits = items.filter((i) => words.every((w) => i.rel.toLowerCase().includes(w)));
+    hits.sort((a, b) => Number(chosen.has(b.rel)) - Number(chosen.has(a.rel)) || ART_ORDER.indexOf(a.category) - ART_ORDER.indexOf(b.category) || a.rel.localeCompare(b.rel));
+    listBox.replaceChildren(...hits.slice(0, 200).map((i) => {
+      const cb = h('input', { type: 'checkbox', checked: chosen.has(i.rel), onchange: (e) => { if (e.target.checked) chosen.add(i.rel); else chosen.delete(i.rel); count.textContent = `${chosen.size} linked`; } });
+      return h('label', { class: 'story-pick-row' }, cb, h('div', { class: 'story-pick-thumb' }, thumbFor(i)), h('div', { class: 'ellipsis' }, h('div', { class: 'ellipsis' }, i.name), h('div', { class: 'muted ellipsis', style: 'font-size:11px' }, i.rel)));
+    }), hits.length > 200 ? h('div', { class: 'muted', style: 'padding:8px' }, `${hits.length - 200} more: type to narrow down.`) : '', hits.length ? '' : h('div', { class: 'muted', style: 'padding:8px' }, 'No matching assets.'));
+  };
+  const search = h('input', { type: 'search', placeholder: 'Search assets by name or folder', 'data-no-enter': '1', oninput: (e) => draw(e.target.value) });
+  count.textContent = `${chosen.size} linked`;
+  draw('');
+  return modal({ title: 'Link assets', wide: true, body: h('div', null, search, listBox, count), actions: [{ label: 'Cancel', value: null }, { label: 'Done', primary: true, onClick: () => [...chosen] }] });
+}
+
+function pickEntries(current, { types, title } = {}) {
+  const d = state.story.data;
+  const chosen = new Set(current);
+  const pool = d.entries.filter((e) => !types || types.includes(e.type));
+  const listBox = h('div', { class: 'story-pick-list' });
+  const draw = (q) => {
+    const hits = pool.filter((e) => !q || entryName(e).toLowerCase().includes(q.toLowerCase()));
+    listBox.replaceChildren(...hits.map((e) => h('label', { class: 'story-pick-row' },
+      h('input', { type: 'checkbox', checked: chosen.has(e.id), onchange: (ev) => { if (ev.target.checked) chosen.add(e.id); else chosen.delete(e.id); } }),
+      h('span', { class: 'story-dot', style: `--dot:${STORY_TYPES[e.type].color}` }),
+      h('div', { class: 'ellipsis' }, entryName(e), h('span', { class: 'muted' }, ` · ${STORY_TYPES[e.type].one}`)))),
+    hits.length ? '' : h('div', { class: 'muted', style: 'padding:8px' }, pool.length ? 'No matches.' : 'The story bible is empty: add characters, locations and more in the Story bible first.'));
+  };
+  draw('');
+  return modal({ title: title || 'Link story bible entries', body: h('div', null, h('input', { type: 'search', placeholder: 'Search', 'data-no-enter': '1', oninput: (e) => draw(e.target.value) }), listBox), actions: [{ label: 'Cancel', value: null }, { label: 'Done', primary: true, onClick: () => [...chosen] }] });
+}
+
+function entryLinks(ids, onChange, opts) {
+  const d = state.story.data;
+  return h('div', null,
+    h('div', { class: 'story-chips' }, ids.map((id) => entryChip(d, id, () => onChange(ids.filter((x) => x !== id))))),
+    h('button', { class: 'btn small', onclick: async () => {
+      const picked = await pickEntries(ids, opts);
+      if (picked) onChange(picked);
+    } }, ids.length ? 'Change…' : 'Add…'));
+}
+
+// A text field that saves as you type without redrawing (keeps the cursor).
+function storyInput(obj, key, attrs = {}, after) {
+  const tag = attrs.multiline ? 'textarea' : 'input';
+  const a = { ...attrs };
+  delete a.multiline;
+  return h(tag, { type: tag === 'input' ? 'text' : null, ...a, value: obj[key], oninput: (e) => { obj[key] = e.target.value; storyChanged(); if (after) after(e.target.value); } });
+}
+
+// ------------------------------------------------------------------- view
+function viewStory() {
+  let st = storyOf(state.pid);
+  if (!st) {
+    loadStory();
+    return h('div', { class: 'empty' }, 'Loading…');
+  }
+  if (st.loading) return h('div', { class: 'empty' }, 'Loading…');
+  st.sub = st.sub || (STORY_PARTS[uiPref('storyPart', 'bible')] ? uiPref('storyPart', 'bible') : 'bible');
+  const d = st.data;
+  const nav = h('div', { class: 'row story-nav' },
+    h('div', { class: 'seg', role: 'tablist', 'aria-label': 'Story Builder' }, Object.entries(STORY_PARTS).map(([k, label]) =>
+      h('button', { class: 'btn small' + (st.sub === k ? ' primary' : ''), role: 'tab', 'aria-selected': String(st.sub === k), onclick: () => { st.sub = k; setUiPref('storyPart', k); renderMain(); } }, label,
+        h('span', { class: 'story-nav-count' }, { bible: d.entries.length, outline: d.outline.length, timeline: d.timeline.length, dialogue: d.graphs.length }[k] || '')))),
+    h('div', { style: 'flex:1' }),
+    h('button', { class: 'btn small', title: 'Story bible, outline and timeline as a Markdown file', onclick: async () => {
+      flushStory();
+      const p = await guard(() => api.saveFile(`${state.meta.name.replace(/[^\w-]+/g, '_')}_Story.md`, storyMarkdown(d)));
+      if (p) savedToast(p);
+    } }, 'Export .md'));
+  const part = { bible: viewBible, outline: viewOutline, timeline: viewTimeline, dialogue: viewDialogue }[st.sub](st, d);
+  return h('div', { class: 'story' },
+    nav,
+    h('div', { id: 'story-remote' }, storyBanner()),
+    h('div', { class: 'story-part story-' + st.sub }, part),
+    h('div', { class: 'muted gdd-status story-status', id: 'story-status' }, storyStatusText()));
+}
+
+// Two panes: a list on the left, the selected item's editor on the right.
+function storyPanes(list, editor) {
+  const st = state.story;
+  const items = h('div', { class: 'story-list' }, list);
+  const ed = h('div', { class: 'story-editor' }, editor);
+  requestAnimationFrame(() => {
+    const scroller = items.querySelector('.story-items');
+    if (scroller) keepScroll(scroller, st.sub + ':list');
+    keepScroll(ed, st.sub + ':editor:' + (st.sel[st.sub === 'bible' ? 'bible' : st.sub === 'outline' ? 'outline' : 'timeline'] || ''));
+  });
+  return [items, ed];
+}
+// Redraws replace the panes: put each back where it was scrolled to.
+function keepScroll(el, key) {
+  const st = state.story;
+  st.scroll = st.scroll || {};
+  const at = st.scroll[key];
+  if (at) { el.scrollLeft = at[0]; el.scrollTop = at[1]; }
+  el.addEventListener('scroll', () => { st.scroll[key] = [el.scrollLeft, el.scrollTop]; }, { passive: true });
+}
+let redrawGraphEdges = null;
+
+// ------------------------------------------------------------------ bible
+function viewBible(st, d) {
+  const filter = st.typeFilter;
+  const q = st.search.toLowerCase();
+  const shown = d.entries.filter((e) => (!filter || e.type === filter) && (!q || `${e.name} ${e.summary} ${e.tags.join(' ')}`.toLowerCase().includes(q)));
+  const add = (type) => {
+    const e = { id: newId(), type, name: '', summary: '', body: '', tags: [], assets: [], links: [] };
+    d.entries.push(e);
+    st.sel.bible = e.id;
+    st.search = '';
+    if (st.typeFilter && st.typeFilter !== type) st.typeFilter = type;
+    storyChanged();
+    renderMain();
+    setTimeout(() => { const n = $('#story-entry-name'); if (n) n.focus(); });
+  };
+  const sel = entryById(d, st.sel.bible) || shown[0] || null;
+  if (sel) st.sel.bible = sel.id;
+
+  const list = [
+    h('div', { class: 'story-list-head' },
+      h('input', { type: 'search', placeholder: 'Search the bible', value: st.search, 'aria-label': 'Search the story bible', oninput: (e) => {
+        st.search = e.target.value;
+        const pos = e.target.selectionStart;
+        renderMain();
+        const s = $('.story-list-head input[type=search]');
+        if (s) { s.focus(); s.setSelectionRange(pos, pos); }
+      } }),
+      h('select', { 'aria-label': 'Add an entry', value: '', onchange: (e) => { const t = e.target.value; e.target.value = ''; if (t) add(t); } },
+        h('option', { value: '' }, '+ New…'),
+        Object.entries(STORY_TYPES).map(([k, t]) => h('option', { value: k }, t.one)))),
+    h('div', { class: 'story-filters' },
+      h('button', { class: 'chip-btn' + (!filter ? ' active' : ''), onclick: () => { st.typeFilter = ''; renderMain(); } }, `All ${d.entries.length}`),
+      Object.entries(STORY_TYPES).map(([k, t]) => {
+        const n = d.entries.filter((e) => e.type === k).length;
+        return h('button', { class: 'chip-btn' + (filter === k ? ' active' : ''), style: `--dot:${t.color}`, onclick: () => { st.typeFilter = filter === k ? '' : k; renderMain(); } }, h('span', { class: 'story-dot' }), `${t.label} ${n}`);
+      })),
+    h('div', { class: 'story-items', role: 'listbox', 'aria-label': 'Entries' }, shown.length
+      ? Object.keys(STORY_TYPES).filter((k) => shown.some((e) => e.type === k)).map((k) => [
+        filter ? null : h('div', { class: 'story-group' }, STORY_TYPES[k].label),
+        shown.filter((e) => e.type === k).sort((a, b) => entryName(a).localeCompare(entryName(b))).map((e) =>
+          h('button', { class: 'story-item' + (e.id === st.sel.bible ? ' active' : ''), role: 'option', 'aria-selected': String(e.id === st.sel.bible), 'data-eid': e.id, onclick: () => { st.sel.bible = e.id; renderMain(); } },
+            h('span', { class: 'story-dot', style: `--dot:${STORY_TYPES[e.type].color}` }),
+            h('span', { class: 'ellipsis story-item-name' }, entryName(e)),
+            e.assets.length ? h('span', { class: 'muted story-item-meta', title: `${e.assets.length} linked asset(s)` }, e.assets.length) : null)),
+      ])
+      : h('div', { class: 'muted story-list-empty' }, d.entries.length ? 'Nothing matches.' : 'No entries yet.')),
+  ];
+
+  if (!d.entries.length) {
+    return storyPanes(list, h('div', { class: 'story-start' },
+      h('h2', null, 'The story bible'),
+      h('p', { class: 'muted' }, 'Keep everyone and everything in your story in one place: who they are, how they connect, and the art, models and voice lines that bring them to life.'),
+      h('div', { class: 'row', style: 'flex-wrap:wrap;gap:8px' }, Object.entries(STORY_TYPES).map(([k, t]) =>
+        h('button', { class: 'btn' + (k === 'character' ? ' primary' : ''), style: 'flex:none', onclick: () => add(k) }, `Add a ${t.one.toLowerCase()}`)))));
+  }
+  if (!sel) return storyPanes(list, h('div', { class: 'empty' }, 'Choose an entry.'));
+  return storyPanes(list, entryEditor(st, d, sel));
+}
+
+function entryEditor(st, d, e) {
+  const t = STORY_TYPES[e.type];
+  const relabel = () => {
+    const el = $(`.story-item[data-eid="${CSS.escape(e.id)}"] .story-item-name`);
+    if (el) el.textContent = entryName(e);
+  };
+  // Where it shows up elsewhere in the story.
+  const nums = outlineNumbers(d.outline);
+  const scenes = d.outline.map((b, i) => [b, nums[i]]).filter(([b]) => b.entries.includes(e.id));
+  const events = d.timeline.filter((x) => x.entries.includes(e.id));
+  const graphs = d.graphs.filter((g) => g.nodes.some((n) => n.speaker === e.id));
+  const backlinks = d.entries.filter((x) => x.id !== e.id && x.links.includes(e.id) && !e.links.includes(x.id));
+  return h('div', { class: 'story-form' },
+    h('div', { class: 'row story-form-head' },
+      h('span', { class: 'story-type-pill', style: `--dot:${t.color}` }, t.one),
+      h('div', { style: 'flex:1' }),
+      h('select', { style: 'flex:none;width:auto', 'aria-label': 'Type', value: e.type, onchange: (ev) => { e.type = ev.target.value; storyChanged(); renderMain(); } },
+        Object.entries(STORY_TYPES).map(([k, x]) => h('option', { value: k }, x.one))),
+      h('button', { class: 'btn small danger', style: 'flex:none', onclick: async () => {
+        if (!(await confirmBox(`Delete ${t.one.toLowerCase()}`, `Delete "${entryName(e)}"? It's also removed from scenes, timeline events, dialogue speakers and other entries' links.`, 'Delete'))) return;
+        d.entries = d.entries.filter((x) => x !== e);
+        for (const x of d.entries) x.links = x.links.filter((id) => id !== e.id);
+        for (const b of d.outline) b.entries = b.entries.filter((id) => id !== e.id);
+        for (const x of d.timeline) x.entries = x.entries.filter((id) => id !== e.id);
+        for (const g of d.graphs) for (const n of g.nodes) if (n.speaker === e.id) n.speaker = '';
+        st.sel.bible = null;
+        storyChanged();
+        renderMain();
+      } }, 'Delete')),
+    storyInput(e, 'name', { id: 'story-entry-name', class: 'story-title-input', placeholder: `${t.one} name`, 'aria-label': 'Name' }, relabel),
+    storyInput(e, 'summary', { class: 'story-summary', placeholder: 'One line: who or what this is', 'aria-label': 'Summary' }),
+    h('label', { class: 'field' }, h('span', null, 'Notes'),
+      storyInput(e, 'body', { multiline: true, class: 'story-body', spellcheck: 'true', placeholder: e.type === 'character' ? 'Backstory, personality, goals, how they speak, look…' : e.type === 'location' ? 'What it looks and sounds like, who lives there, what happens here…' : 'Markdown works here: **bold**, lists, tables…' })),
+    h('div', { class: 'story-cols' },
+      h('div', { class: 'field' }, h('span', { class: 'story-label' }, 'Linked assets'), assetLinks(e.assets, (v) => { e.assets = v; storyChanged(); renderMain(); })),
+      h('div', { class: 'field' }, h('span', { class: 'story-label' }, 'Related entries'), entryLinks(e.links, (v) => { e.links = v.filter((id) => id !== e.id); storyChanged(); renderMain(); }, { title: `Related to ${entryName(e)}` }),
+        backlinks.length ? h('div', { class: 'muted', style: 'margin-top:6px;font-size:12px' }, 'Linked from: ', backlinks.map((x) => entryChip(d, x.id))) : null),
+      h('div', { class: 'field' }, h('span', { class: 'story-label' }, 'Tags'), tagEditor(e.tags, (tag) => { if (!e.tags.includes(tag)) e.tags.push(tag); storyChanged(); renderMain(); }, (tag) => { e.tags = e.tags.filter((x) => x !== tag); storyChanged(); renderMain(); }))),
+    scenes.length || events.length || graphs.length
+      ? h('div', { class: 'field story-appears' }, h('span', { class: 'story-label' }, 'Appears in'),
+        scenes.map(([b, n]) => h('button', { class: 'linklike', onclick: () => { st.sub = 'outline'; st.sel.outline = b.id; renderMain(); } }, `${outlineLabel(b, n)}: ${blockTitle(b)}`)),
+        events.map((x) => h('button', { class: 'linklike', onclick: () => { st.sub = 'timeline'; st.sel.timeline = x.id; renderMain(); } }, `Timeline: ${x.when ? x.when + ', ' : ''}${x.title || 'Untitled event'}`)),
+        graphs.map((g) => h('button', { class: 'linklike', onclick: () => { st.sub = 'dialogue'; st.sel.graph = g.id; renderMain(); } }, `${g.kind === 'quest' ? 'Quest' : 'Dialogue'}: ${g.name || 'Untitled'}`)))
+      : null);
+}
+
+// ---------------------------------------------------------------- outline
+function viewOutline(st, d) {
+  const o = d.outline;
+  const nums = outlineNumbers(o);
+  const sel = o.find((b) => b.id === st.sel.outline) || null;
+  const add = (level) => {
+    const b = { id: newId(), level, title: '', summary: '', status: 'idea', entries: [], assets: [], graph: '' };
+    const i = sel ? o.indexOf(sel) : -1;
+    // After the selected block and what's nested in it, if the new one isn't nested under it.
+    const at = i < 0 ? o.length : level <= sel.level ? blockEnd(o, i) : i + 1;
+    o.splice(at, 0, b);
+    st.sel.outline = b.id;
+    storyChanged();
+    renderMain();
+    setTimeout(() => { const n = $('#story-block-title'); if (n) n.focus(); });
+  };
+  const scenes = o.filter((b) => b.level === 2);
+  const counts = Object.keys(SCENE_STATUS).map((k) => [k, scenes.filter((b) => b.status === k).length]);
+
+  // Drag a row (with what's nested under it) to move it.
+  let dragFrom = null;
+  const moveBlock = (from, to) => {
+    const end = blockEnd(o, from);
+    if (to > from && to < end) return;
+    const block = o.splice(from, end - from);
+    const at = to > from ? to - block.length : to;
+    o.splice(at, 0, ...block);
+    storyChanged();
+    renderMain();
+  };
+  const rows = o.map((b, i) => {
+    const loc = b.entries.map((id) => entryById(d, id)).filter((e) => e && e.type === 'location');
+    const cast = b.entries.map((id) => entryById(d, id)).filter((e) => e && e.type !== 'location');
+    return h('div', { class: `story-row lvl-${b.level}` + (sel === b ? ' active' : ''), draggable: 'true', tabindex: '0', 'data-bid': b.id,
+      onclick: () => { st.sel.outline = b.id; renderMain(); },
+      onkeydown: (e) => {
+        if (e.target !== e.currentTarget) return;
+        if (e.key === 'Enter') { st.sel.outline = b.id; renderMain(); }
+        if (e.altKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) { e.preventDefault(); shift(b, e.key === 'ArrowUp' ? -1 : 1); }
+      },
+      ondragstart: (e) => { dragFrom = i; e.dataTransfer.effectAllowed = 'move'; },
+      ondragover: (e) => { if (dragFrom != null) { e.preventDefault(); e.currentTarget.classList.add('drop'); } },
+      ondragleave: (e) => e.currentTarget.classList.remove('drop'),
+      ondrop: (e) => { e.preventDefault(); if (dragFrom != null && dragFrom !== i) moveBlock(dragFrom, i); dragFrom = null; } },
+      h('span', { class: 'story-row-num' }, b.level === 0 ? `Act ${nums[i]}` : b.level === 1 ? `Ch ${nums[i]}` : nums[i]),
+      h('div', { class: 'story-row-main' },
+        h('div', { class: 'story-row-line' },
+          h('span', { class: 'story-row-title ellipsis' }, blockTitle(b)),
+          b.graph && d.graphs.some((g) => g.id === b.graph) ? h('span', { class: 'pill', title: 'This scene has a dialogue or quest' }, 'Dialogue') : null,
+          b.level === 2 ? h('span', { class: `pill status-${b.status}` }, SCENE_STATUS[b.status]) : null),
+        loc.length || cast.length ? h('div', { class: 'muted story-row-meta ellipsis' }, [...loc.map(entryName), ...cast.slice(0, 4).map(entryName)].join(', ') + (cast.length > 4 ? ` +${cast.length - 4}` : '')) : null));
+  });
+  // Up/down: past the neighbouring block at the same level.
+  function shift(b, dir) {
+    const i = o.indexOf(b);
+    if (dir < 0) {
+      let j = i - 1;
+      while (j >= 0 && o[j].level > b.level) j--;
+      if (j >= 0) moveBlock(i, j);
+    } else {
+      const end = blockEnd(o, i);
+      if (end < o.length) moveBlock(i, blockEnd(o, end));
+    }
+    setTimeout(() => { const r = $(`.story-row[data-bid="${CSS.escape(b.id)}"]`); if (r) r.focus(); });
+  }
+
+  const head = h('div', { class: 'story-outline-head' },
+    h('div', { class: 'row', style: 'gap:6px;flex-wrap:wrap' },
+      h('button', { class: 'btn small', style: 'flex:none', onclick: () => add(0) }, '+ Act'),
+      h('button', { class: 'btn small', style: 'flex:none', onclick: () => add(1) }, '+ Chapter'),
+      h('button', { class: 'btn small primary', style: 'flex:none', onclick: () => add(2) }, '+ Scene')),
+    scenes.length ? h('div', { class: 'story-progress', title: counts.map(([k, n]) => `${SCENE_STATUS[k]}: ${n}`).join(', ') },
+      counts.map(([k, n]) => (n ? h('span', { class: `seg-${k}`, style: `flex:${n}` }) : null))) : null,
+    scenes.length ? h('div', { class: 'muted', style: 'font-size:12px' }, counts.map(([k, n]) => `${n} ${SCENE_STATUS[k].toLowerCase()}`).join(' · ')) : null);
+
+  const list = [head, h('div', { class: 'story-items story-rows' }, rows.length ? rows : h('div', { class: 'muted story-list-empty' }, 'No acts or scenes yet.'),
+    rows.length ? h('div', { class: 'muted story-hint' }, 'Drag a row to move it, with everything inside it. Alt+↑/↓ also moves the focused row.') : null)];
+
+  if (!o.length) {
+    return storyPanes(list, h('div', { class: 'story-start' },
+      h('h2', null, 'The outline'),
+      h('p', { class: 'muted' }, 'Lay out the story in the order the player experiences it: acts, chapters and scenes. Mark each scene as an idea, a draft or done, and note who\'s in it, where it happens and what assets it needs.'),
+      h('div', { class: 'row', style: 'gap:8px' },
+        h('button', { class: 'btn primary', style: 'flex:none', onclick: () => {
+          o.push(
+            { id: newId(), level: 0, title: 'Setup', summary: '', status: 'idea', entries: [], assets: [], graph: '' },
+            { id: newId(), level: 2, title: 'Opening scene', summary: '', status: 'idea', entries: [], assets: [], graph: '' },
+            { id: newId(), level: 0, title: 'Confrontation', summary: '', status: 'idea', entries: [], assets: [], graph: '' },
+            { id: newId(), level: 0, title: 'Resolution', summary: '', status: 'idea', entries: [], assets: [], graph: '' });
+          st.sel.outline = o[1].id;
+          storyChanged();
+          renderMain();
+        } }, 'Start with three acts'),
+        h('button', { class: 'btn', style: 'flex:none', onclick: () => add(2) }, 'Add a scene'))));
+  }
+  if (!sel) return storyPanes(list, h('div', { class: 'empty' }, 'Choose an act, chapter or scene.'));
+  return storyPanes(list, blockEditor(st, d, sel, nums[o.indexOf(sel)], shift));
+}
+
+function blockEditor(st, d, b, num, shift) {
+  const o = d.outline;
+  const relabel = () => {
+    const el = $(`.story-row[data-bid="${CSS.escape(b.id)}"] .story-row-title`);
+    if (el) el.textContent = blockTitle(b);
+  };
+  const graph = d.graphs.find((g) => g.id === b.graph);
+  const events = d.timeline.filter((x) => x.scene === b.id);
+  return h('div', { class: 'story-form' },
+    h('div', { class: 'row story-form-head' },
+      h('span', { class: 'story-type-pill' }, outlineLabel(b, num)),
+      h('div', { style: 'flex:1' }),
+      h('button', { class: 'btn small icon', style: 'flex:none', title: 'Move up', 'aria-label': 'Move up', onclick: () => shift(b, -1) }, '↑'),
+      h('button', { class: 'btn small icon', style: 'flex:none', title: 'Move down', 'aria-label': 'Move down', onclick: () => shift(b, 1) }, '↓'),
+      h('select', { style: 'flex:none;width:auto', 'aria-label': 'Level', value: String(b.level), onchange: (e) => { b.level = Number(e.target.value); storyChanged(); renderMain(); } },
+        LEVELS.map((l, i) => h('option', { value: String(i) }, l))),
+      h('button', { class: 'btn small danger', style: 'flex:none', onclick: async () => {
+        const i = o.indexOf(b);
+        const end = blockEnd(o, i);
+        const inner = end - i - 1;
+        if (!(await confirmBox(`Delete ${LEVELS[b.level].toLowerCase()}`, inner ? `Delete "${blockTitle(b)}" and the ${inner} chapter(s) and scene(s) inside it?` : `Delete "${blockTitle(b)}"?`, 'Delete'))) return;
+        const gone = new Set(o.splice(i, end - i).map((x) => x.id));
+        for (const x of d.timeline) if (gone.has(x.scene)) x.scene = '';
+        st.sel.outline = (o[i] || o[i - 1] || {}).id || null;
+        storyChanged();
+        renderMain();
+      } }, 'Delete')),
+    storyInput(b, 'title', { id: 'story-block-title', class: 'story-title-input', placeholder: `${LEVELS[b.level]} title`, 'aria-label': 'Title' }, relabel),
+    b.level === 2 ? h('div', { class: 'seg story-status-seg', role: 'radiogroup', 'aria-label': 'Status' }, Object.entries(SCENE_STATUS).map(([k, label]) =>
+      h('button', { class: 'btn small' + (b.status === k ? ' primary' : ''), role: 'radio', 'aria-checked': String(b.status === k), onclick: () => { b.status = k; storyChanged(); renderMain(); } }, label))) : null,
+    h('label', { class: 'field' }, h('span', null, b.level === 2 ? 'What happens' : 'Summary'),
+      storyInput(b, 'summary', { multiline: true, class: 'story-body', spellcheck: 'true', placeholder: b.level === 2 ? 'What the player sees and does, what changes by the end of the scene…' : 'What this part of the story is about.' })),
+    h('div', { class: 'story-cols' },
+      h('div', { class: 'field' }, h('span', { class: 'story-label' }, 'Who and where'), entryLinks(b.entries, (v) => { b.entries = v; storyChanged(); renderMain(); }, { title: `Characters, locations and more in ${blockTitle(b)}` })),
+      h('div', { class: 'field' }, h('span', { class: 'story-label' }, 'Assets needed'), assetLinks(b.assets, (v) => { b.assets = v; storyChanged(); renderMain(); })),
+      h('div', { class: 'field' }, h('span', { class: 'story-label' }, 'Dialogue or quest'),
+        h('div', { class: 'row', style: 'gap:6px' },
+          h('select', { 'aria-label': 'Dialogue or quest', value: b.graph && graph ? b.graph : '', onchange: async (e) => {
+            if (e.target.value === '__new') {
+              const g = newGraph(d, 'dialogue', blockTitle(b));
+              b.graph = g.id;
+              st.sub = 'dialogue';
+              st.sel.graph = g.id;
+            } else b.graph = e.target.value;
+            storyChanged();
+            renderMain();
+          } }, h('option', { value: '' }, 'None'), d.graphs.map((g) => h('option', { value: g.id }, `${g.name || 'Untitled'} (${g.kind})`)), h('option', { value: '__new' }, 'New dialogue…')),
+          graph ? h('button', { class: 'btn small', style: 'flex:none', onclick: () => { st.sub = 'dialogue'; st.sel.graph = graph.id; renderMain(); } }, 'Open') : null)),
+      events.length ? h('div', { class: 'field' }, h('span', { class: 'story-label' }, 'Reveals'),
+        events.map((x) => h('button', { class: 'linklike', style: 'display:block', onclick: () => { st.sub = 'timeline'; st.sel.timeline = x.id; renderMain(); } }, `${x.when ? x.when + ': ' : ''}${x.title || 'Untitled event'}`))) : null));
+}
+
+// --------------------------------------------------------------- timeline
+function viewTimeline(st, d) {
+  const t = d.timeline;
+  const sel = t.find((x) => x.id === st.sel.timeline) || null;
+  const nums = outlineNumbers(d.outline);
+  const sceneIdx = new Map(d.outline.map((b, i) => [b.id, i]));
+  const add = () => {
+    const x = { id: newId(), when: '', title: '', body: '', entries: [], scene: '' };
+    t.splice(sel ? t.indexOf(sel) + 1 : t.length, 0, x);
+    st.sel.timeline = x.id;
+    st.order = 'world';
+    storyChanged();
+    renderMain();
+    setTimeout(() => { const n = $('#story-event-when'); if (n) n.focus(); });
+  };
+  const player = st.order === 'player';
+  // Player order: by the scene that reveals each event; events no scene reveals come last.
+  const shown = player
+    ? t.filter((x) => sceneIdx.has(x.scene)).sort((a, b) => sceneIdx.get(a.scene) - sceneIdx.get(b.scene) || t.indexOf(a) - t.indexOf(b))
+    : t;
+  const hidden = player ? t.filter((x) => !sceneIdx.has(x.scene)) : [];
+  let dragFrom = null;
+  const card = (x) => {
+    const i = t.indexOf(x);
+    const scene = d.outline[sceneIdx.get(x.scene)];
+    return h('div', { class: 'story-event' + (x === sel ? ' active' : ''), tabindex: '0', 'data-tid': x.id, draggable: player ? null : 'true',
+      onclick: () => { st.sel.timeline = x.id; renderMain(); },
+      onkeydown: (e) => {
+        if (e.target !== e.currentTarget) return;
+        if (e.key === 'Enter') { st.sel.timeline = x.id; renderMain(); }
+        if (!player && e.altKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) { e.preventDefault(); move(x, e.key === 'ArrowUp' ? -1 : 1); }
+      },
+      ondragstart: () => { dragFrom = i; },
+      ondragover: (e) => { if (dragFrom != null) { e.preventDefault(); e.currentTarget.classList.add('drop'); } },
+      ondragleave: (e) => e.currentTarget.classList.remove('drop'),
+      ondrop: (e) => { e.preventDefault(); if (dragFrom != null && dragFrom !== i) { const [m] = t.splice(dragFrom, 1); t.splice(i, 0, m); storyChanged(); renderMain(); } dragFrom = null; } },
+      h('div', { class: 'story-event-when' }, x.when || '—'),
+      h('div', { class: 'story-event-body' },
+        h('div', { class: 'story-event-title ellipsis' }, x.title || 'Untitled event'),
+        x.entries.length ? h('div', { class: 'muted ellipsis', style: 'font-size:12px' }, x.entries.map((id) => entryById(d, id)).filter(Boolean).map(entryName).join(', ')) : null,
+        h('div', { class: 'muted', style: 'font-size:12px' }, scene ? `Revealed in ${outlineLabel(scene, nums[sceneIdx.get(x.scene)]).toLowerCase()}: ${blockTitle(scene)}` : 'Not revealed in any scene yet')));
+  };
+  function move(x, dir) {
+    const i = t.indexOf(x);
+    const j = i + dir;
+    if (j < 0 || j >= t.length) return;
+    [t[i], t[j]] = [t[j], t[i]];
+    storyChanged();
+    renderMain();
+    setTimeout(() => { const r = $(`.story-event[data-tid="${CSS.escape(x.id)}"]`); if (r) r.focus(); });
+  }
+
+  const list = [
+    h('div', { class: 'story-outline-head' },
+      h('div', { class: 'row', style: 'gap:6px' },
+        h('div', { class: 'seg', role: 'radiogroup', 'aria-label': 'Order' },
+          h('button', { class: 'btn small' + (!player ? ' primary' : ''), role: 'radio', 'aria-checked': String(!player), title: 'When things happen in the world', onclick: () => { st.order = 'world'; renderMain(); } }, 'World order'),
+          h('button', { class: 'btn small' + (player ? ' primary' : ''), role: 'radio', 'aria-checked': String(player), title: 'When the player finds out, by the scene that reveals each event', onclick: () => { st.order = 'player'; renderMain(); } }, 'Player order')),
+        h('div', { style: 'flex:1' }),
+        h('button', { class: 'btn small primary', style: 'flex:none', onclick: add }, '+ Event'))),
+    h('div', { class: 'story-items story-timeline' }, shown.map(card),
+      hidden.length ? [h('div', { class: 'story-group' }, 'Not revealed in any scene'), hidden.map(card)] : null,
+      t.length ? h('div', { class: 'muted story-hint' }, player ? 'Player order follows the outline. Set "Revealed in" on an event to place it.' : 'Drag an event to move it in time. Alt+↑/↓ also moves the focused event.') : h('div', { class: 'muted story-list-empty' }, 'No events yet.')),
+  ];
+  if (!t.length) {
+    return storyPanes(list, h('div', { class: 'story-start' },
+      h('h2', null, 'The timeline'),
+      h('p', { class: 'muted' }, 'The history of your world, in the order things happened: wars, births, betrayals. Link each event to the scene that reveals it, then switch to Player order to see what the player learns, and when.'),
+      h('button', { class: 'btn primary', onclick: add }, 'Add the first event')));
+  }
+  if (!sel) return storyPanes(list, h('div', { class: 'empty' }, 'Choose an event.'));
+  const relabel = () => {
+    const c = $(`.story-event[data-tid="${CSS.escape(sel.id)}"]`);
+    if (c) {
+      c.querySelector('.story-event-when').textContent = sel.when || '—';
+      c.querySelector('.story-event-title').textContent = sel.title || 'Untitled event';
+    }
+  };
+  return storyPanes(list, h('div', { class: 'story-form' },
+    h('div', { class: 'row story-form-head' },
+      h('span', { class: 'story-type-pill' }, 'Event'),
+      h('div', { style: 'flex:1' }),
+      h('button', { class: 'btn small icon', style: 'flex:none', title: 'Earlier', 'aria-label': 'Earlier', onclick: () => move(sel, -1) }, '↑'),
+      h('button', { class: 'btn small icon', style: 'flex:none', title: 'Later', 'aria-label': 'Later', onclick: () => move(sel, 1) }, '↓'),
+      h('button', { class: 'btn small danger', style: 'flex:none', onclick: async () => {
+        if (!(await confirmBox('Delete event', `Delete "${sel.title || 'Untitled event'}"?`, 'Delete'))) return;
+        const i = t.indexOf(sel);
+        t.splice(i, 1);
+        st.sel.timeline = (t[i] || t[i - 1] || {}).id || null;
+        storyChanged();
+        renderMain();
+      } }, 'Delete')),
+    h('div', { class: 'row', style: 'gap:8px;align-items:flex-start' },
+      h('label', { class: 'field', style: 'flex:0 0 180px' }, h('span', null, 'When'), storyInput(sel, 'when', { id: 'story-event-when', placeholder: 'Year 312, Long ago…' }, relabel)),
+      h('label', { class: 'field' }, h('span', null, 'What happened'), storyInput(sel, 'title', { placeholder: 'The fall of the old capital' }, relabel))),
+    h('label', { class: 'field' }, h('span', null, 'Details'), storyInput(sel, 'body', { multiline: true, class: 'story-body', spellcheck: 'true', placeholder: 'What happened, why, and what it changed.' })),
+    h('div', { class: 'story-cols' },
+      h('div', { class: 'field' }, h('span', { class: 'story-label' }, 'Who and where'), entryLinks(sel.entries, (v) => { sel.entries = v; storyChanged(); renderMain(); })),
+      h('label', { class: 'field' }, h('span', { class: 'story-label' }, 'Revealed in'),
+        h('select', { value: sceneIdx.has(sel.scene) ? sel.scene : '', onchange: (e) => { sel.scene = e.target.value; storyChanged(); renderMain(); } },
+          h('option', { value: '' }, 'Not revealed yet'),
+          d.outline.map((b, i) => h('option', { value: b.id }, `${'\u00a0\u00a0'.repeat(b.level)}${outlineLabel(b, nums[i])}: ${blockTitle(b)}`)))))));
+}
+
+// --------------------------------------------------------------- dialogue
+function newGraph(d, kind, name) {
+  const g = { id: newId(), name: name || '', kind, nodes: [{ id: newId(), type: 'start', speaker: '', text: '', x: 40, y: 120 }], edges: [] };
+  d.graphs.push(g);
+  return g;
+}
+
+function graphProblems(g) {
+  const out = new Map(g.nodes.map((n) => [n.id, 0]));
+  const inn = new Map(g.nodes.map((n) => [n.id, 0]));
+  for (const e of g.edges) {
+    if (out.has(e.from)) out.set(e.from, out.get(e.from) + 1);
+    if (inn.has(e.to)) inn.set(e.to, inn.get(e.to) + 1);
+  }
+  const deadEnds = g.nodes.filter((n) => n.type !== 'end' && !out.get(n.id));
+  const unreachable = g.nodes.filter((n) => n.type !== 'start' && !inn.get(n.id));
+  const choicesWithoutLabels = g.nodes.filter((n) => n.type === 'choice' && g.edges.some((e) => e.from === n.id && !e.label));
+  return { deadEnds, unreachable, choicesWithoutLabels };
+}
+
+function viewDialogue(st, d) {
+  const g = d.graphs.find((x) => x.id === st.sel.graph) || d.graphs[0] || null;
+  if (g) st.sel.graph = g.id;
+  const add = (kind) => {
+    const n = newGraph(d, kind, '');
+    st.sel.graph = n.id;
+    st.sel.node = n.nodes[0].id;
+    st.sel.edge = null;
+    storyChanged();
+    renderMain();
+    setTimeout(() => { const t = $('#story-graph-name'); if (t) t.focus(); });
+  };
+  const list = [
+    h('div', { class: 'story-outline-head' }, h('div', { class: 'row', style: 'gap:6px' },
+      h('button', { class: 'btn small primary', style: 'flex:none', onclick: () => add('dialogue') }, '+ Dialogue'),
+      h('button', { class: 'btn small', style: 'flex:none', onclick: () => add('quest') }, '+ Quest'))),
+    h('div', { class: 'story-items' }, d.graphs.length
+      ? ['dialogue', 'quest'].filter((k) => d.graphs.some((x) => x.kind === k)).map((k) => [
+        h('div', { class: 'story-group' }, k === 'quest' ? 'Quests' : 'Dialogue'),
+        d.graphs.filter((x) => x.kind === k).map((x) => {
+          const p = graphProblems(x);
+          const n = p.deadEnds.length + p.unreachable.length;
+          return h('button', { class: 'story-item' + (x === g ? ' active' : ''), 'data-gid': x.id, onclick: () => { st.sel.graph = x.id; st.sel.node = null; st.sel.edge = null; renderMain(); } },
+            h('span', { class: 'ellipsis story-item-name' }, x.name || 'Untitled'),
+            n ? h('span', { class: 'pill warn', title: `${n} problem(s): see the graph` }, n) : h('span', { class: 'muted story-item-meta' }, x.nodes.length));
+        })])
+      : h('div', { class: 'muted story-list-empty' }, 'No dialogue or quests yet.')),
+  ];
+  if (!g) {
+    return storyPanes(list, h('div', { class: 'story-start' },
+      h('h2', null, 'Dialogue and quests'),
+      h('p', { class: 'muted' }, 'Map out conversations and quests as boxes and arrows: lines, player choices, checks like "has the key", and effects like "met Mira". Play them through to test the flow, and export them as JSON for your engine.'),
+      h('div', { class: 'row', style: 'gap:8px' },
+        h('button', { class: 'btn primary', style: 'flex:none', onclick: () => add('dialogue') }, 'New dialogue'),
+        h('button', { class: 'btn', style: 'flex:none', onclick: () => add('quest') }, 'New quest'))));
+  }
+  return [h('div', { class: 'story-list' }, list), graphEditor(st, d, g)];
+}
+
+function graphEditor(st, d, g) {
+  const labels = NODE_LABELS[g.kind];
+  const nodeById = (id) => g.nodes.find((n) => n.id === id);
+  const problems = graphProblems(g);
+  const problemIds = new Set([...problems.deadEnds, ...problems.unreachable].map((n) => n.id));
+
+  const canvas = h('div', { class: 'graph-canvas', tabindex: '0', 'aria-label': 'Graph. Select a box or arrow to edit it; Delete removes it.' });
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('class', 'graph-edges');
+  canvas.append(svg);
+
+  const size = () => {
+    const w = Math.max(1600, ...g.nodes.map((n) => n.x + nodeW(n) + 400));
+    const hgt = Math.max(900, ...g.nodes.map((n) => n.y + 400));
+    canvas.style.width = w + 'px';
+    canvas.style.height = hgt + 'px';
+    svg.setAttribute('width', w);
+    svg.setAttribute('height', hgt);
+  };
+  const port = (n, side) => {
+    const el = canvas.querySelector(`.graph-node[data-nid="${CSS.escape(n.id)}"]`);
+    const hgt = el ? el.offsetHeight : 60;
+    return side === 'out' ? [n.x + nodeW(n), n.y + hgt / 2] : [n.x, n.y + hgt / 2];
+  };
+  const curve = ([x1, y1], [x2, y2]) => {
+    const dx = Math.max(40, Math.abs(x2 - x1) / 2);
+    return `M${x1},${y1} C${x1 + dx},${y1} ${x2 - dx},${y2} ${x2},${y2}`;
+  };
+  const SVGNS = 'http://www.w3.org/2000/svg';
+  let ghost = null;
+  function drawEdges() {
+    svg.replaceChildren();
+    const defs = document.createElementNS(SVGNS, 'defs');
+    defs.innerHTML = '<marker id="graph-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="graph-arrow-head"/></marker>';
+    svg.append(defs);
+    for (const e of g.edges) {
+      const a = nodeById(e.from);
+      const b = nodeById(e.to);
+      if (!a || !b) continue;
+      const p1 = port(a, 'out');
+      const p2 = port(b, 'in');
+      const path = document.createElementNS(SVGNS, 'path');
+      path.setAttribute('d', curve(p1, p2));
+      path.setAttribute('class', 'graph-edge' + (st.sel.edge === e.id ? ' active' : ''));
+      path.setAttribute('marker-end', 'url(#graph-arrow)');
+      const hit = document.createElementNS(SVGNS, 'path');
+      hit.setAttribute('d', curve(p1, p2));
+      hit.setAttribute('class', 'graph-edge-hit');
+      hit.addEventListener('click', (ev) => { ev.stopPropagation(); st.sel.edge = e.id; st.sel.node = null; renderMain(); });
+      svg.append(path, hit);
+      const text = e.label || (e.cond ? condText(e.cond) : '');
+      if (text) {
+        const t = document.createElementNS(SVGNS, 'text');
+        t.setAttribute('x', (p1[0] + p2[0]) / 2);
+        t.setAttribute('y', (p1[1] + p2[1]) / 2 - 6);
+        t.setAttribute('class', 'graph-edge-label');
+        t.setAttribute('text-anchor', 'middle');
+        t.textContent = text.length > 40 ? text.slice(0, 39) + '…' : text;
+        t.addEventListener('click', (ev) => { ev.stopPropagation(); st.sel.edge = e.id; st.sel.node = null; renderMain(); });
+        svg.append(t);
+      }
+    }
+    redrawGraphEdges = drawEdges;
+    if (ghost) {
+      const path = document.createElementNS(SVGNS, 'path');
+      path.setAttribute('d', curve(ghost.from, ghost.to));
+      path.setAttribute('class', 'graph-edge ghost');
+      svg.append(path);
+    }
+  }
+
+  const nodeEls = g.nodes.map((n) => {
+    const speaker = n.speaker && entryById(d, n.speaker);
+    const el = h('div', { class: `graph-node t-${n.type}` + (st.sel.node === n.id ? ' active' : '') + (problemIds.has(n.id) ? ' problem' : ''), 'data-nid': n.id, style: `left:${n.x}px;top:${n.y}px;width:${nodeW(n)}px`, tabindex: '-1' },
+      h('div', { class: 'graph-node-head' }, h('span', null, labels[n.type]), speaker ? h('span', { class: 'graph-node-speaker ellipsis' }, entryName(speaker)) : null),
+      n.text || n.type !== 'start' ? h('div', { class: 'graph-node-text' }, n.text || h('span', { class: 'muted' }, n.type === 'end' ? '' : 'Empty')) : null,
+      n.type !== 'end' ? h('div', { class: 'graph-port out', title: 'Drag to another box to connect' }) : null,
+      n.type !== 'start' ? h('div', { class: 'graph-port in' }) : null);
+    // Drag the box to move it; drag from its right-hand dot to connect.
+    el.addEventListener('pointerdown', (ev) => {
+      if (ev.button !== 0) return;
+      ev.stopPropagation();
+      const fromPort = ev.target.classList.contains('graph-port') && ev.target.classList.contains('out');
+      const rect = canvas.getBoundingClientRect();
+      const start = { x: ev.clientX, y: ev.clientY, nx: n.x, ny: n.y };
+      let moved = false;
+      el.setPointerCapture(ev.pointerId);
+      const onMove = (mv) => {
+        if (Math.abs(mv.clientX - start.x) + Math.abs(mv.clientY - start.y) > 3) moved = true;
+        if (fromPort) {
+          ghost = { from: port(n, 'out'), to: [mv.clientX - rect.left, mv.clientY - rect.top] };
+        } else {
+          n.x = Math.max(0, Math.round((start.nx + mv.clientX - start.x) / 10) * 10);
+          n.y = Math.max(0, Math.round((start.ny + mv.clientY - start.y) / 10) * 10);
+          el.style.left = n.x + 'px';
+          el.style.top = n.y + 'px';
+        }
+        drawEdges();
+      };
+      const onUp = (up) => {
+        el.removeEventListener('pointermove', onMove);
+        el.removeEventListener('pointerup', onUp);
+        if (fromPort) {
+          ghost = null;
+          const target = document.elementsFromPoint(up.clientX, up.clientY).map((x) => x.closest && x.closest('.graph-node')).find((x) => x && x !== el);
+          const to = target && nodeById(target.dataset.nid);
+          if (to && to.type !== 'start' && !g.edges.some((e) => e.from === n.id && e.to === to.id)) {
+            const e = { id: newId(), from: n.id, to: to.id, label: '', cond: '' };
+            g.edges.push(e);
+            st.sel.edge = n.type === 'choice' || n.type === 'check' ? e.id : null;
+            st.sel.node = st.sel.edge ? null : n.id;
+            storyChanged();
+            renderMain();
+            if (st.sel.edge) setTimeout(() => { const f = $('#graph-edge-label'); if (f) f.focus(); });
+            return;
+          }
+          drawEdges();
+          return;
+        }
+        if (moved) {
+          size();
+          storyChanged();
+        } else {
+          st.sel.node = n.id;
+          st.sel.edge = null;
+          renderMain();
+        }
+      };
+      el.addEventListener('pointermove', onMove);
+      el.addEventListener('pointerup', onUp);
+    });
+    el.addEventListener('dblclick', () => { st.sel.node = n.id; st.sel.edge = null; renderMain(); setTimeout(() => { const f = $('#graph-node-text'); if (f) f.focus(); }); });
+    return el;
+  });
+  canvas.append(...nodeEls);
+  canvas.addEventListener('pointerdown', (ev) => {
+    if (ev.target === canvas || ev.target === svg) {
+      if (st.sel.node || st.sel.edge) { st.sel.node = null; st.sel.edge = null; renderMain(); }
+    }
+  });
+  const removeSelected = () => {
+    if (st.sel.edge) {
+      g.edges = g.edges.filter((e) => e.id !== st.sel.edge);
+      st.sel.edge = null;
+    } else if (st.sel.node) {
+      const n = nodeById(st.sel.node);
+      if (!n || n.type === 'start') return;
+      g.nodes = g.nodes.filter((x) => x !== n);
+      g.edges = g.edges.filter((e) => e.from !== n.id && e.to !== n.id);
+      st.sel.node = null;
+    } else return;
+    storyChanged();
+    renderMain();
+  };
+  canvas.addEventListener('keydown', (ev) => {
+    if ((ev.key === 'Delete' || ev.key === 'Backspace') && ev.target === canvas) { ev.preventDefault(); removeSelected(); }
+  });
+  size();
+
+  // New boxes go to the right of the selected one, or below the lowest.
+  const addNode = (type) => {
+    const from = nodeById(st.sel.node);
+    const x = from ? from.x + nodeW(from) + 60 : 40 + (g.nodes.length % 4) * (NODE_W + 60);
+    const y = from ? from.y + g.edges.filter((e) => e.from === from.id).length * 110 : Math.max(0, ...g.nodes.map((n) => n.y)) + 140;
+    const n = { id: newId(), type, speaker: '', text: '', x: Math.round(x / 10) * 10, y: Math.round(y / 10) * 10 };
+    g.nodes.push(n);
+    if (from && from.type !== 'end') g.edges.push({ id: newId(), from: from.id, to: n.id, label: '', cond: '' });
+    st.sel.node = n.id;
+    st.sel.edge = null;
+    storyChanged();
+    renderMain();
+    setTimeout(() => {
+      const f = $('#graph-node-text');
+      if (f) f.focus();
+      const el = $(`.graph-node[data-nid="${CSS.escape(n.id)}"]`);
+      if (el) el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    });
+  };
+  const slug = (s) => (s || 'untitled').replace(/[^\w-]+/g, '_');
+  const toolbar = h('div', { class: 'row graph-toolbar' },
+    storyInput(g, 'name', { id: 'story-graph-name', class: 'graph-name', placeholder: g.kind === 'quest' ? 'Quest name' : 'Conversation name', 'aria-label': 'Name' }, () => {
+      const el = $(`.story-item[data-gid="${CSS.escape(g.id)}"] .story-item-name`);
+      if (el) el.textContent = g.name || 'Untitled';
+    }),
+    h('span', { class: 'muted', style: 'flex:none' }, st.sel.node ? 'Add after the selected box:' : 'Add:'),
+    ['line', 'choice', 'check', 'set', 'end'].map((t) => h('button', { class: 'btn small', style: 'flex:none', title: NODE_HELP[t], onclick: () => addNode(t) }, labels[t])),
+    h('div', { style: 'flex:none;width:8px' }),
+    h('button', { class: 'btn small primary', style: 'flex:none', onclick: () => playGraph(d, g) }, 'Play'),
+    h('button', { class: 'btn small', style: 'flex:none', title: 'Save as JSON for your engine', onclick: async () => {
+      flushStory();
+      const p = await guard(() => api.saveFile(`${slug(state.meta.name)}_${slug(g.name)}.json`, JSON.stringify(graphExport(d, g), null, 2)));
+      if (p) savedToast(p);
+    } }, 'Export JSON'),
+    h('button', { class: 'btn small danger', style: 'flex:none', onclick: async () => {
+      if (!(await confirmBox(`Delete ${g.kind}`, `Delete "${g.name || 'Untitled'}" and all its boxes and arrows?`, 'Delete'))) return;
+      d.graphs = d.graphs.filter((x) => x !== g);
+      for (const b of d.outline) if (b.graph === g.id) b.graph = '';
+      st.sel.graph = null;
+      storyChanged();
+      renderMain();
+    } }, 'Delete'));
+
+  const notes = [];
+  if (problems.deadEnds.length) notes.push(`${plural(problems.deadEnds.length, 'box', 'boxes')} lead${problems.deadEnds.length === 1 ? 's' : ''} nowhere (add an arrow or an ${labels.end} box)`);
+  if (problems.unreachable.length) notes.push(`${plural(problems.unreachable.length, 'box', 'boxes')} can't be reached (no arrow in)`);
+  if (problems.choicesWithoutLabels.length) notes.push('a choice has an option without a label');
+  const problemBar = notes.length ? h('div', { class: 'graph-problems', role: 'status' }, 'Check: ', notes.join('; '), '. Boxes with a problem have an orange edge.') : null;
+
+  const inspector = graphInspector(st, d, g, removeSelected);
+  const scroller = h('div', { class: 'graph-scroll' }, canvas);
+  const wrap = h('div', { class: 'graph-wrap' }, scroller);
+  // Arrows need the boxes' real heights, so draw them once laid out.
+  requestAnimationFrame(() => {
+    drawEdges();
+    keepScroll(scroller, 'graph:' + g.id);
+  });
+  return h('div', { class: 'graph-main' }, toolbar, problemBar, h('div', { class: 'graph-body' }, wrap, inspector));
+}
+
+function graphInspector(st, d, g, removeSelected) {
+  const labels = NODE_LABELS[g.kind];
+  const n = g.nodes.find((x) => x.id === st.sel.node);
+  const e = g.edges.find((x) => x.id === st.sel.edge);
+  const redrawNode = () => {
+    const el = $(`.graph-node[data-nid="${CSS.escape(n.id)}"] .graph-node-text`);
+    if (el) el.textContent = n.text || '';
+    if (redrawGraphEdges) redrawGraphEdges(); // the box may have grown
+  };
+  if (n) {
+    const outs = g.edges.filter((x) => x.from === n.id);
+    return h('div', { class: 'graph-inspector' },
+      h('div', { class: 'row' }, h('strong', null, labels[n.type]), h('div', { style: 'flex:1' }),
+        n.type !== 'start' ? h('button', { class: 'btn small danger', style: 'flex:none', onclick: removeSelected }, 'Delete box') : null),
+      h('p', { class: 'muted', style: 'font-size:12px;margin:4px 0 10px' }, NODE_HELP[n.type]),
+      n.type !== 'start' ? h('label', { class: 'field' }, h('span', null, 'Type'),
+        h('select', { value: n.type, onchange: (ev) => { n.type = ev.target.value; if (n.type === 'end') g.edges = g.edges.filter((x) => x.from !== n.id); storyChanged(); renderMain(); } },
+          ['line', 'choice', 'check', 'set', 'end'].map((t) => h('option', { value: t }, labels[t])))) : null,
+      n.type === 'line' ? h('label', { class: 'field' }, h('span', null, g.kind === 'quest' ? 'Who or where' : 'Speaker'),
+        h('select', { value: n.speaker && entryById(d, n.speaker) ? n.speaker : '', onchange: (ev) => { n.speaker = ev.target.value; storyChanged(); renderMain(); } },
+          h('option', { value: '' }, g.kind === 'quest' ? '—' : 'Narrator / none'),
+          d.entries.filter((x) => g.kind === 'quest' || x.type === 'character').sort((a, b) => entryName(a).localeCompare(entryName(b))).map((x) => h('option', { value: x.id }, entryName(x))))) : null,
+      n.type === 'line' && g.kind !== 'quest' && !d.entries.some((x) => x.type === 'character') ? h('p', { class: 'muted', style: 'font-size:12px;margin-top:-6px' }, 'Add characters in the Story bible to pick a speaker.') : null,
+      h('label', { class: 'field' }, h('span', null, { start: 'Note (optional)', line: g.kind === 'quest' ? 'Objective' : 'What they say', choice: 'Prompt (optional)', check: 'What\'s checked', set: 'What changes', end: 'Note (optional)' }[n.type]),
+        storyInput(n, 'text', { multiline: true, id: 'graph-node-text', class: 'graph-text', spellcheck: 'true', placeholder: { line: g.kind === 'quest' ? 'Find the lighthouse keeper' : '"You came back. I didn\'t think you would."', check: 'Does the player have the key?', set: 'met_mira = true; give 50 gold' }[n.type] || '' }, redrawNode)),
+      outs.length ? h('div', { class: 'field' }, h('span', { class: 'story-label' }, n.type === 'choice' ? 'Options' : 'Arrows out'),
+        outs.map((x) => {
+          const to = g.nodes.find((y) => y.id === x.to);
+          return h('button', { class: 'linklike', style: 'display:block;text-align:left', onclick: () => { st.sel.edge = x.id; st.sel.node = null; renderMain(); } },
+            `${x.label || (x.cond ? condText(x.cond) : n.type === 'choice' ? '(no label)' : 'Next')} → ${labels[to.type]}${to.text ? ': ' + to.text.slice(0, 40) : ''}`);
+        })) : null,
+      n.type !== 'end' ? h('p', { class: 'muted', style: 'font-size:12px' }, 'To connect, drag from the dot on the box\'s right edge to another box.') : null);
+  }
+  if (e) {
+    const from = g.nodes.find((x) => x.id === e.from);
+    const to = g.nodes.find((x) => x.id === e.to);
+    const redrawEdge = () => redrawGraphEdges && redrawGraphEdges();
+    return h('div', { class: 'graph-inspector' },
+      h('div', { class: 'row' }, h('strong', null, 'Arrow'), h('div', { style: 'flex:1' }), h('button', { class: 'btn small danger', style: 'flex:none', onclick: removeSelected }, 'Delete arrow')),
+      h('p', { class: 'muted', style: 'font-size:12px;margin:4px 0 10px' }, `From ${labels[from.type]} to ${labels[to.type]}.`),
+      h('label', { class: 'field' }, h('span', null, from.type === 'choice' ? 'Option text (what the player picks)' : 'Label (optional)'),
+        storyInput(e, 'label', { id: 'graph-edge-label', placeholder: from.type === 'choice' ? 'Ask about the lighthouse' : '' }, redrawEdge)),
+      h('label', { class: 'field' }, h('span', null, 'Only if (optional)'),
+        storyInput(e, 'cond', { placeholder: from.type === 'check' ? 'has_key, or else' : 'met_mira' }, redrawEdge)));
+  }
+  const p = graphProblems(g);
+  return h('div', { class: 'graph-inspector muted' },
+    h('p', null, 'Select a box or an arrow to edit it.'),
+    h('ul', { class: 'graph-help' },
+      h('li', null, 'Drag a box to move it.'),
+      h('li', null, 'Drag from the dot on a box\'s right edge to another box to connect them.'),
+      h('li', null, 'Delete removes the selected box or arrow.'),
+      h('li', null, 'Play walks through it as the player would.')),
+    h('p', null, `${plural(g.nodes.length, 'box', 'boxes')}, ${plural(g.edges.length, 'arrow')}.`, p.deadEnds.length + p.unreachable.length ? '' : ' No problems found.'));
+}
+
+// Walk through a graph as the player would.
+function playGraph(d, g) {
+  flushStory();
+  const labels = NODE_LABELS[g.kind];
+  const start = g.nodes.find((n) => n.type === 'start');
+  const box = h('div', { class: 'play' });
+  const trail = [];
+  const show = (n, hops = 0) => {
+    const outs = g.edges.filter((e) => e.from === n.id).map((e) => [e, g.nodes.find((x) => x.id === e.to)]).filter(([, t]) => t);
+    const speaker = n.speaker && entryById(d, n.speaker);
+    // Start and Set boxes with one way out just pass through.
+    if (hops < 50 && (n.type === 'start' || (n.type === 'set' && !n.text)) && outs.length === 1 && !outs[0][0].label && !outs[0][0].cond) return show(outs[0][1], hops + 1);
+    box.replaceChildren(
+      h('div', { class: 'play-log' }, trail.map((t) => h('div', { class: 'play-past' }, t))),
+      h('div', { class: `play-now t-${n.type}` },
+        n.type === 'line' ? [speaker ? h('div', { class: 'play-speaker' }, entryName(speaker)) : null, h('div', { class: 'play-text' }, n.text || '…')]
+          : n.type === 'set' ? h('div', { class: 'play-effect' }, '▸ ', n.text)
+            : n.type === 'check' ? h('div', { class: 'play-effect' }, '? ', n.text || 'Check')
+              : n.type === 'end' ? h('div', { class: 'play-end' }, labels.end, n.text ? `: ${n.text}` : '')
+                : n.text ? h('div', { class: 'play-text' }, n.text) : null),
+      h('div', { class: 'play-options' },
+        outs.length ? outs.map(([e, t]) => h('button', { class: 'btn' + (n.type === 'choice' ? ' play-choice' : ''), onclick: () => {
+          trail.push(`${speaker ? entryName(speaker) + ': ' : ''}${n.text || labels[n.type]}${e.label ? `  → ${e.label}` : ''}`);
+          show(t);
+        } }, e.label || (e.cond ? condText(e.cond, true) : outs.length > 1 ? `Go to ${labels[t.type]}${t.text ? ': ' + t.text.slice(0, 30) : ''}` : 'Continue')))
+          : [n.type === 'end' ? null : h('div', { class: 'muted' }, 'This box leads nowhere.'), h('button', { class: 'btn', onclick: () => { trail.length = 0; show(start); } }, 'Play again')]));
+    const log = box.querySelector('.play-log');
+    if (log) log.scrollTop = log.scrollHeight;
+  };
+  show(start);
+  modal({ title: `Play: ${g.name || 'Untitled'}`, wide: true, body: box, actions: [{ label: 'Close', value: null }] });
+}
+
+// JSON for an engine: each box with its arrows out.
+function graphExport(d, g) {
+  const start = g.nodes.find((n) => n.type === 'start');
+  return {
+    name: g.name,
+    kind: g.kind,
+    start: start ? start.id : null,
+    nodes: g.nodes.map((n) => {
+      const sp = n.speaker && entryById(d, n.speaker);
+      return {
+        id: n.id,
+        type: n.type,
+        speaker: sp ? entryName(sp) : null,
+        speakerId: sp ? sp.id : null,
+        text: n.text,
+        next: g.edges.filter((e) => e.from === n.id).map((e) => ({ to: e.to, label: e.label || null, condition: e.cond || null })),
+      };
+    }),
+  };
+}
+
+// ------------------------------------------------------------- Markdown
+function storyEntriesMarkdown(d, type) {
+  const list = d.entries.filter((e) => e.type === type).sort((a, b) => entryName(a).localeCompare(entryName(b)));
+  if (!list.length) return `- (no ${STORY_TYPES[type].label.toLowerCase()} in the story bible yet)`;
+  return list.map((e) => `- **${entryName(e)}**${e.summary ? `: ${e.summary}` : ''}`).join('\n');
+}
+function storyOutlineMarkdown(d) {
+  if (!d.outline.length) return '- (no outline yet)';
+  const nums = outlineNumbers(d.outline);
+  return d.outline.map((b, i) => {
+    const head = b.level === 0 ? `**${outlineLabel(b, nums[i])}: ${blockTitle(b)}**` : `${'  '.repeat(b.level - 1)}- ${b.level === 2 ? `[${b.status === 'done' ? 'x' : ' '}] ` : ''}${nums[i]} ${blockTitle(b)}`;
+    const sum = b.summary.trim().split('\n')[0];
+    return head + (sum ? ` (${sum.length > 120 ? sum.slice(0, 119) + '…' : sum})` : '');
+  }).join('\n');
+}
+function storyTimelineMarkdown(d) {
+  if (!d.timeline.length) return '- (no timeline events yet)';
+  return d.timeline.map((x) => `- ${x.when ? `**${x.when}**: ` : ''}${x.title || 'Untitled event'}`).join('\n');
+}
+function storyMarkdown(d) {
+  const parts = [`# ${state.meta.name}: Story`, ''];
+  for (const [k, t] of Object.entries(STORY_TYPES)) {
+    const list = d.entries.filter((e) => e.type === k).sort((a, b) => entryName(a).localeCompare(entryName(b)));
+    if (!list.length) continue;
+    parts.push(`## ${t.label}`, '');
+    for (const e of list) {
+      parts.push(`### ${entryName(e)}`, '');
+      if (e.summary) parts.push(`*${e.summary}*`, '');
+      if (e.body.trim()) parts.push(e.body.trim(), '');
+      const rel = e.links.map((id) => entryById(d, id)).filter(Boolean).map(entryName);
+      if (rel.length) parts.push(`Related: ${rel.join(', ')}`, '');
+      if (e.assets.length) parts.push(`Assets: ${e.assets.map((a) => '`' + a + '`').join(', ')}`, '');
+    }
+  }
+  if (d.outline.length) {
+    const nums = outlineNumbers(d.outline);
+    parts.push('## Outline', '');
+    d.outline.forEach((b, i) => {
+      parts.push(`${'#'.repeat(b.level + 3)} ${outlineLabel(b, nums[i])}: ${blockTitle(b)}${b.level === 2 ? ` (${SCENE_STATUS[b.status]})` : ''}`, '');
+      const who = b.entries.map((id) => entryById(d, id)).filter(Boolean).map(entryName);
+      if (who.length) parts.push(`With: ${who.join(', ')}`, '');
+      if (b.summary.trim()) parts.push(b.summary.trim(), '');
+    });
+  }
+  if (d.timeline.length) {
+    parts.push('## Timeline', '');
+    for (const x of d.timeline) {
+      parts.push(`- ${x.when ? `**${x.when}**: ` : ''}${x.title || 'Untitled event'}${x.body.trim() ? `. ${x.body.trim().replace(/\n+/g, ' ')}` : ''}`);
+    }
+    parts.push('');
+  }
+  if (d.graphs.length) {
+    parts.push('## Dialogue and quests', '');
+    for (const g of d.graphs) parts.push(`- ${g.name || 'Untitled'} (${g.kind}, ${plural(g.nodes.length, 'box', 'boxes')})`);
+    parts.push('');
+  }
+  return parts.join('\n').replace(/\n{3,}/g, '\n\n');
+}
+
+// --------------------------------------------- assets: "In the story"
+// For the asset details pane: where this asset is linked in the story.
+function storyUsesOf(rel) {
+  const st = storyOf(state.pid);
+  if (!st || !st.data) return [];
+  const d = st.data;
+  const nums = outlineNumbers(d.outline);
+  return [
+    ...d.entries.filter((e) => e.assets.includes(rel)).map((e) => ({ label: `${STORY_TYPES[e.type].one}: ${entryName(e)}`, open: () => { state.view = 'story'; openEntry(e.id); } })),
+    ...d.outline.map((b, i) => [b, i]).filter(([b]) => b.assets.includes(rel)).map(([b, i]) => ({ label: `${outlineLabel(b, nums[i])}: ${blockTitle(b)}`, open: () => { st.sub = 'outline'; st.sel.outline = b.id; state.view = 'story'; render(); } })),
+  ];
+}

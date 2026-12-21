@@ -47,6 +47,11 @@ contextBridge.exposeInMainWorld('vg', {
     copyOverwrite: (id) => call('gddCopy:overwrite', id),
     copyReveal: (id) => call('gddCopy:reveal', id),
   },
+  story: {
+    get: (id) => call('story:get', id),
+    save: (id, data, opts) => call('story:save', id, data, opts),
+    check: (id) => call('story:check', id),
+  },
   external: {
     upsert: (id, item, opts) => call('external:upsert', id, item, opts),
     remove: (id, extId) => call('external:remove', id, extId),

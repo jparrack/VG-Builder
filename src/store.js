@@ -54,6 +54,11 @@ const fileStamp = (d = new Date()) => {
 };
 const withTimeout = (promise, ms) => Promise.race([promise, new Promise((_, reject) => setTimeout(() => reject(new Error('Timed out')), ms))]);
 const metaPath = (root) => path.join(root, META_DIR, META_FILE);
+// Per-project data files in .vgbuilder (and in the shared folder).
+const DOC_KINDS = ['project', 'gdd', 'story'];
+const DOC_FILES = { gdd: 'gdd.json', story: 'story.json' }; // project: META_FILE
+const DOC_LABELS = { gdd: 'The design doc', story: 'The story' };
+const queueKey = (id, kind) => (kind === 'project' ? id : `${id}:${kind}`);
 const samePath = (a, b) => path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase();
 
 async function readText(file) {
@@ -255,6 +260,7 @@ class Store extends EventEmitter {
     this.cache = new Map();
     this.cacheSig = new Map(); // id -> shared project.json signature the cache was read at
     this.gddBase = new Map(); // id -> hash of the design doc as last loaded/saved here
+    this.storyBase = new Map(); // the same for the Story Builder
     this.queues = new Map();
     this.onlineCheck = null;
   }
@@ -292,10 +298,10 @@ class Store extends EventEmitter {
     return path.join(dir, SHARED_DIR);
   }
   localFile(id, kind) {
-    return path.join(this.rootOf(id), META_DIR, kind === 'gdd' ? 'gdd.json' : META_FILE);
+    return path.join(this.rootOf(id), META_DIR, DOC_FILES[kind] || META_FILE);
   }
   sharedFile(id, kind) {
-    return path.join(this.sharedBase(), 'projects', id, kind === 'gdd' ? 'gdd.json' : META_FILE);
+    return path.join(this.sharedBase(), 'projects', id, DOC_FILES[kind] || META_FILE);
   }
 
   // Is the shared folder reachable? Cached briefly; a network share that is
@@ -358,7 +364,7 @@ class Store extends EventEmitter {
         this.setSynced(key, mine);
         return mine;
       }
-      if (mine != null && mine !== remote) await this.keepConflictCopy(remotePath, mine, kind === 'gdd' ? 'The design doc' : 'Project data');
+      if (mine != null && mine !== remote) await this.keepConflictCopy(remotePath, mine, DOC_LABELS[kind] || 'Project data');
     }
     if (this.state.synced[key] !== sha1(remote) || this.state.pending[key]) {
       await writeTextAtomic(local, remote).catch(() => {}); // the mirror is best-effort
@@ -412,7 +418,7 @@ class Store extends EventEmitter {
         delete this.state.pending[key];
         continue;
       }
-      await this.enqueue(kind === 'gdd' ? id + ':gdd' : id, () => this.readDoc(id, kind)).catch(() => {});
+      await this.enqueue(queueKey(id, kind), () => this.readDoc(id, kind)).catch(() => {});
     }
     await this.syncLibrary().catch(() => {});
     const changed = [];
@@ -489,7 +495,7 @@ class Store extends EventEmitter {
       this.state.pending = {};
       this.setOnline(true);
       for (const p of this.config.projects) {
-        for (const kind of ['project', 'gdd']) {
+        for (const kind of DOC_KINDS) {
           try {
             const mine = await readText(this.localFile(p.id, kind));
             const remotePath = this.sharedFile(p.id, kind);
@@ -501,7 +507,7 @@ class Store extends EventEmitter {
               report.uploaded++;
             } else {
               if (mine != null && mine !== remote) {
-                await this.keepConflictCopy(remotePath, mine, kind === 'gdd' ? 'The design doc' : 'Project data');
+                await this.keepConflictCopy(remotePath, mine, DOC_LABELS[kind] || 'Project data');
                 report.conflicts++;
               }
               await writeTextAtomic(this.localFile(p.id, kind), remote);
@@ -517,7 +523,7 @@ class Store extends EventEmitter {
     } else {
       if (this.isShared() && (await this.isOnline(true))) {
         for (const p of this.config.projects) {
-          for (const kind of ['project', 'gdd']) {
+          for (const kind of DOC_KINDS) {
             await this.readDoc(p.id, kind).catch((e) => report.skipped.push(`${p.root}: ${e.message}`));
           }
         }
@@ -533,6 +539,7 @@ class Store extends EventEmitter {
     this.cache.clear();
     this.cacheSig.clear();
     this.gddBase.clear();
+    this.storyBase.clear();
     await Promise.all([this.saveConfig(), this.saveState()]);
     this.emit('status');
     return report;
@@ -563,7 +570,7 @@ class Store extends EventEmitter {
   }
 
   // Replace a project's data wholesale (restore from backup).
-  async replaceProjectData(id, projectText, gddText, note) {
+  async replaceProjectData(id, projectText, gddText, note, storyText) {
     await this.enqueue(id, async () => {
       const meta = normalizeProject(parseJson(projectText, 'project.json'));
       meta.id = id;
@@ -576,6 +583,11 @@ class Store extends EventEmitter {
       parseJson(gddText, 'gdd.json');
       await this.enqueue(id + ':gdd', () => this.writeDoc(id, 'gdd', gddText));
       this.gddBase.set(id, sha1(gddText));
+    }
+    if (storyText != null) {
+      parseJson(storyText, 'story.json');
+      await this.enqueue(id + ':story', () => this.writeDoc(id, 'story', storyText));
+      this.storyBase.set(id, sha1(storyText));
     }
   }
 
@@ -826,7 +838,7 @@ class Store extends EventEmitter {
   async removeProject(id) {
     this.config.projects = this.config.projects.filter((p) => p.id !== id);
     this.cache.delete(id);
-    for (const kind of ['project', 'gdd']) {
+    for (const kind of DOC_KINDS) {
       delete this.state.pending[`${id}/${kind}`];
       delete this.state.synced[`${id}/${kind}`];
     }
@@ -1103,6 +1115,43 @@ class Store extends EventEmitter {
     });
   }
 
+  // ---- Story Builder (.vgbuilder/story.json): same rules as the design doc.
+  async getStory(id) {
+    const text = await this.enqueue(id + ':story', () => this.readDoc(id, 'story'));
+    this.storyBase.set(id, text == null ? null : sha1(text));
+    return text == null ? null : cleanStory(parseJson(text, 'story.json'), false);
+  }
+
+  async checkStory(id) {
+    if (!this.storyBase.has(id)) return { changed: false, hash: null };
+    const text = await this.enqueue(id + ':story', () => this.readDoc(id, 'story'));
+    const hash = text == null ? null : sha1(text);
+    return { changed: hash !== this.storyBase.get(id), hash };
+  }
+
+  // Like saveGdd: a newer version saved elsewhere is kept and returned with
+  // `conflict` (ours goes to a copy), unless force.
+  async saveStory(id, data, { force = false } = {}) {
+    const clean = cleanStory(data, true);
+    return this.enqueue(id + ':story', async () => {
+      const shared = this.isShared() && (await this.isOnline());
+      if (!force && this.storyBase.has(id) && (shared || !this.isShared())) {
+        const current = await this.readDoc(id, 'story');
+        if (current != null && sha1(current) !== this.storyBase.get(id)) {
+          const newer = cleanStory(parseJson(current, 'story.json'), false);
+          const file = shared ? this.sharedFile(id, 'story') : this.localFile(id, 'story');
+          const copy = await this.keepConflictCopy(file, toText(clean), 'The story', (c) => `The story was saved somewhere else while you were editing it here. The newer version is shown; your version is saved as ${c}`);
+          this.storyBase.set(id, sha1(current));
+          return { ...newer, conflict: copy };
+        }
+      }
+      const text = toText(clean);
+      await this.writeDoc(id, 'story', text);
+      this.storyBase.set(id, sha1(text));
+      return clean;
+    });
+  }
+
   async recordScan(id, count) {
     const meta = await this.getProject(id);
     const prev = meta.lastScan && meta.lastScan.count;
@@ -1117,6 +1166,65 @@ class Store extends EventEmitter {
   }
 }
 
+// ---- Story Builder data
+const STORY_TYPES = ['character', 'location', 'faction', 'item', 'lore'];
+const SCENE_STATUS = ['idea', 'draft', 'done'];
+const NODE_TYPES = ['start', 'line', 'choice', 'check', 'set', 'end'];
+const ids = (a, max = 200) => (Array.isArray(a) ? [...new Set(a.map((x) => str(x, 100)).filter(Boolean))].slice(0, max) : []);
+const rels = (a) => (Array.isArray(a) ? [...new Set(a.map((x) => str(x, 1000).replace(/\\/g, '/')).filter(Boolean))].slice(0, 200) : []);
+const num = (v) => (Number.isFinite(Number(v)) ? Math.round(Number(v)) : 0);
+const list = (a, max, fn) => (Array.isArray(a) ? a.filter((x) => x && typeof x === 'object').slice(0, max).map(fn) : []);
+
+function cleanStory(d, stampNow) {
+  d = d && typeof d === 'object' ? d : {};
+  return {
+    updatedAt: stampNow ? new Date().toISOString() : str(d.updatedAt),
+    entries: list(d.entries, 2000, (e) => ({
+      id: str(e.id, 100) || uid(),
+      type: STORY_TYPES.includes(e.type) ? e.type : 'lore',
+      name: str(e.name, 200),
+      summary: str(e.summary, 1000),
+      body: str(e.body, 200000),
+      tags: ids(e.tags, 50),
+      assets: rels(e.assets),
+      links: ids(e.links),
+    })),
+    outline: list(d.outline, 3000, (b) => ({
+      id: str(b.id, 100) || uid(),
+      level: [0, 1, 2].includes(b.level) ? b.level : 2,
+      title: str(b.title, 300),
+      summary: str(b.summary, 100000),
+      status: SCENE_STATUS.includes(b.status) ? b.status : 'idea',
+      entries: ids(b.entries),
+      assets: rels(b.assets),
+      graph: str(b.graph, 100),
+    })),
+    timeline: list(d.timeline, 3000, (t) => ({
+      id: str(t.id, 100) || uid(),
+      when: str(t.when, 100),
+      title: str(t.title, 300),
+      body: str(t.body, 100000),
+      entries: ids(t.entries),
+      scene: str(t.scene, 100),
+    })),
+    graphs: list(d.graphs, 500, (g) => ({
+      id: str(g.id, 100) || uid(),
+      name: str(g.name, 200),
+      kind: g.kind === 'quest' ? 'quest' : 'dialogue',
+      nodes: list(g.nodes, 2000, (n) => ({
+        id: str(n.id, 100) || uid(),
+        type: NODE_TYPES.includes(n.type) ? n.type : 'line',
+        speaker: str(n.speaker, 100),
+        text: str(n.text, 20000),
+        x: num(n.x),
+        y: num(n.y),
+      })),
+      edges: list(g.edges, 5000, (e) => ({ id: str(e.id, 100) || uid(), from: str(e.from, 100), to: str(e.to, 100), label: str(e.label, 2000), cond: str(e.cond, 1000) }))
+        .filter((e) => e.from && e.to),
+    })),
+  };
+}
+
 function cleanGdd(doc, stampNow) {
   return {
     title: str(doc && doc.title, 300),
@@ -1125,4 +1233,4 @@ function cleanGdd(doc, stampNow) {
   };
 }
 
-module.exports = { Store, defaultUserName, META_DIR, SHARED_DIR, samePath, THEMES, ZOOMS, readText, readJson, writeTextAtomic, writeJsonAtomic, fileStamp, pcName, withTimeout };
+module.exports = { cleanStory, Store, defaultUserName, META_DIR, SHARED_DIR, samePath, THEMES, ZOOMS, readText, readJson, writeTextAtomic, writeJsonAtomic, fileStamp, pcName, withTimeout };

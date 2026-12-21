@@ -400,6 +400,9 @@ const handlers = {
     else throw new Error("The file doesn't exist yet: it's written when the design doc is saved.");
   },
   'gdd:check': (id) => store.checkGdd(id),
+  'story:get': (id) => store.getStory(id),
+  'story:save': (id, data, opts) => store.saveStory(id, data, { force: !!(opts && opts.force) }),
+  'story:check': (id) => store.checkStory(id),
   // Import Obsidian notes: the picker and the reading both happen here, so the
   // page never hands the main process an arbitrary path.
   'gdd:import': async (kind) => {

@@ -139,6 +139,25 @@ const backup = require('../src/backup');
   assert.equal((await pcB.checkGdd(id)).changed, false, 'after reloading: unchanged');
   await pcA.saveGdd(id, { ...(await pcA.getGdd(id)), sections: [{ id: 's1', title: 'Pitch', body: 'A after reload' }] });
 
+  // --- Story Builder data travels through the shared folder like the design doc.
+  assert.equal(await pcA.getStory(id), null, 'no story yet');
+  const story = { entries: [{ id: 'mira', type: 'character', name: 'Mira', assets: ['art\\mira.png'] }], outline: [{ id: 'sc1', level: 2, title: 'Docks', entries: ['mira', 'ghost'] }], timeline: [], graphs: [{ id: 'g1', name: 'Hello', nodes: [{ id: 'n1', type: 'start' }, { id: 'n2', type: 'line', speaker: 'mira', text: 'Hi' }], edges: [{ from: 'n1', to: 'n2' }, { from: 'n2' }] }] };
+  const savedStory = await pcA.saveStory(id, story);
+  assert.equal(savedStory.entries[0].assets[0], 'art/mira.png', 'paths use /');
+  assert.equal(savedStory.graphs[0].edges.length, 1, 'an arrow without both ends is dropped');
+  assert.ok(fs.existsSync(path.join(share, SHARED_DIR, 'projects', id, 'story.json')), 'written to the shared folder');
+  const storyB = await pcB.getStory(id);
+  assert.equal(storyB.entries[0].name, 'Mira', 'the other PC sees it');
+  assert.equal((await pcB.checkStory(id)).changed, false);
+  await pcA.saveStory(id, { ...savedStory, entries: [{ ...savedStory.entries[0], name: 'Mira Vale' }] });
+  assert.equal((await pcB.checkStory(id)).changed, true, 'the other PC notices');
+  const keptStory = await pcB.saveStory(id, { ...storyB, entries: [{ ...storyB.entries[0], summary: 'B edit' }] });
+  assert.equal(keptStory.entries[0].name, 'Mira Vale', 'the newer version wins');
+  assert.ok(keptStory.conflict && fs.existsSync(keptStory.conflict), 'the other version is kept as a copy');
+  const forcedStory = await pcB.saveStory(id, { ...keptStory, entries: [{ ...keptStory.entries[0], summary: 'B forced' }] }, { force: true });
+  assert.ok(!forcedStory.conflict);
+  assert.equal((await pcA.getStory(id)).entries[0].summary, 'B forced', 'Keep my version wins');
+
   // --- Back to local: the project folder has the latest data.
   await pcA.setStorage({ mode: 'local' });
   const local = JSON.parse(fs.readFileSync(path.join(projA, '.vgbuilder', 'project.json'), 'utf8'));
@@ -153,6 +172,7 @@ const backup = require('../src/backup');
   await pcA.setBackup({ dir: bdir, enabled: true, keep: 3 });
   const b1 = await backup.createBackup(pcA, { appVersion: 't' });
   assert.ok(fs.existsSync(path.join(b1.path, 'projects', id, 'gdd.json')));
+  assert.ok(fs.existsSync(path.join(b1.path, 'projects', id, 'story.json')), 'the story is backed up');
   assert.equal(JSON.parse(fs.readFileSync(path.join(b1.path, 'app.json'), 'utf8')).installed, undefined, 'PC scan cache not backed up');
   await pcA.updateAssets(id, ['hero.png'], { status: 'deprecated', notes: 'oops' });
   for (let i = 0; i < 3; i++) await backup.createBackup(pcA);
@@ -181,6 +201,7 @@ const backup = require('../src/backup');
   assert.deepEqual(r2.errors, []);
   assert.equal((await pcC.getProject(id)).assets['hero.png'].notes, 'good');
   assert.equal((await pcC.getGdd(id)).sections[0].body, 'A after reload');
+  assert.equal((await pcC.getStory(id)).entries[0].summary, 'B forced', 'the story is restored');
   assert.ok(pcC.config.toolLibrary.some((t) => t.name === 'Blender'), 'tool library restored');
   const r3 = await backup.restoreBackup(pcC, good.path, { projects: [{ id: 'nope' }] });
   assert.equal(r3.errors.length, 1);

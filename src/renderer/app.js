@@ -370,10 +370,13 @@ async function openProject(id) {
   // Refresh the sidebar's issue counts (the project we're leaving may have changed).
   refreshProjects().then(renderSidebar).catch(() => {});
   flushGdd();
+  flushStory();
   state.gdd = null;
+  state.story = null;
   state.page = 'project';
   if (state.pid !== id) state.undo = [];
   state.pid = id;
+  loadStory(id); // in the background: the asset pane's "In the story" and Insert… use it
   state.meta = null;
   state.scan = null;
   state.selected.clear();
@@ -1058,7 +1061,7 @@ async function restoreDialog() {
         const here = onPc.has(p.id);
         const folder = h('span', { class: 'mono ellipsis muted', style: 'font-size:11px' }, here ? '' : roots[p.id] || 'Not on this PC: choose its folder');
         return h('div', { class: 'restore-row' },
-          h('label', { class: 'check', style: 'margin:0;flex:1;min-width:0' }, cb, h('span', null, p.name, p.hasGdd ? h('span', { class: 'muted' }, ' · notes + design doc') : h('span', { class: 'muted' }, ' · notes'))),
+          h('label', { class: 'check', style: 'margin:0;flex:1;min-width:0' }, cb, h('span', null, p.name, h('span', { class: 'muted' }, ' · ' + ['notes', p.hasGdd ? 'design doc' : null, p.hasStory ? 'story' : null].filter(Boolean).join(' + ')))),
           here ? null : [folder, h('button', { class: 'btn small', onclick: async () => {
             const d = await guard(() => api.pickFolder());
             if (d) { roots[p.id] = d; cb.checked = true; folder.textContent = d; }
@@ -1313,7 +1316,7 @@ async function manualToolDialog(existing) {
   }
 }
 
-const VIEWS = [['overview', 'Overview'], ['mywork', 'My work'], ['design', 'Design Doc'], ['assets', 'Assets'], ['tools', 'Tools'], ['credits', 'Credits & Licenses'], ['activity', 'Activity'], ['settings', 'Project settings']];
+const VIEWS = [['overview', 'Overview'], ['mywork', 'My work'], ['design', 'Design Doc'], ['story', 'Story'], ['assets', 'Assets'], ['tools', 'Tools'], ['credits', 'Credits & Licenses'], ['activity', 'Activity'], ['settings', 'Project settings']];
 
 function renderMain() {
   const main = $('#main');
@@ -1341,10 +1344,10 @@ function renderMain() {
     h('button', { class: 'btn', disabled: state.scanning, onclick: () => rescan() }, state.scanning ? 'Scanning…' : 'Rescan'));
   const openMine = myOpenWork().length;
   const tabs = h('div', { class: 'tabs' }, VIEWS.map(([k, label]) =>
-    h('button', { class: 'tab' + (state.view === k ? ' active' : ''), onclick: () => { flushGdd(); state.view = k; render(); } }, label,
+    h('button', { class: 'tab' + (state.view === k ? ' active' : ''), onclick: () => { flushGdd(); flushStory(); state.view = k; render(); } }, label,
       k === 'mywork' && openMine ? h('span', { class: 'tab-count', title: `${openMine} open asset${openMine === 1 ? '' : 's'} assigned to you` }, openMine) : null)));
-  const content = h('div', { class: 'content' + (state.view === 'design' ? ' content-gdd' : '') });
-  const view = { overview: viewOverview, mywork: viewMyWork, design: viewDesign, assets: viewAssets, tools: viewTools, credits: viewCredits, activity: viewActivity, settings: viewSettings }[state.view];
+  const content = h('div', { class: 'content' + (state.view === 'design' || state.view === 'story' ? ' content-gdd' : '') });
+  const view = { overview: viewOverview, mywork: viewMyWork, design: viewDesign, story: viewStory, assets: viewAssets, tools: viewTools, credits: viewCredits, activity: viewActivity, settings: viewSettings }[state.view];
   content.append(...[].concat(view()).filter((n) => n != null && n !== false)); // append(null) would print "null"
   const prevScroll = main.querySelector('.content') && state.view === main.dataset.view ? main.querySelector('.content').scrollTop : 0;
   main.dataset.view = state.view;
@@ -1858,6 +1861,7 @@ function singleDetail(item) {
       fieldDefs().map((def) => field(def.name, customControl(def, (m.custom || {})[def.id], (v) => save({ custom: { [def.id]: v } }))))] : null,
     h('div', { class: 'section-h' }, 'Notes'),
     h('textarea', { 'data-fk': 'notes', value: m.notes || '', placeholder: 'Anything worth remembering about this asset', onchange: (e) => save({ notes: e.target.value }) }),
+    storySection(item),
     historySection(item));
 }
 
@@ -1904,6 +1908,15 @@ function claimPanel(items) {
         : [h('span', { class: 'claim-for' }, h('button', { class: 'btn small primary', onclick: () => claimItems(usable, state.claimFor) }, single ? 'I\'m working on this' : 'I\'m working on these'),
           h('span', { class: 'muted' }, 'for'), lengthPick),
           mine.length ? h('button', { class: 'btn small', onclick: () => claimItems(mine, 0) }, 'Release mine') : null]));
+}
+
+// Where the Story Builder links this asset (characters, scenes…).
+function storySection(item) {
+  if (!item.rel) return null;
+  const uses = storyUsesOf(item.rel);
+  if (!uses.length) return null;
+  return [h('div', { class: 'section-h' }, 'In the story'),
+    uses.map((u) => h('button', { class: 'linklike', style: 'display:block;text-align:left', onclick: u.open }, u.label))];
 }
 
 // Who changed this asset and how, from the project's Activity.
@@ -2898,11 +2911,23 @@ function viewDesign() {
             heading: '### ',
             date: new Date().toLocaleDateString(),
           };
+          if (v.startsWith('story-')) {
+            const sd = storyOf(state.pid) && storyOf(state.pid).data;
+            if (!sd) return toast('The story is still loading. Try again in a moment.', true);
+            const md = { 'story-characters': () => storyEntriesMarkdown(sd, 'character'), 'story-locations': () => storyEntriesMarkdown(sd, 'location'), 'story-factions': () => storyEntriesMarkdown(sd, 'faction'), 'story-outline': () => storyOutlineMarkdown(sd), 'story-timeline': () => storyTimelineMarkdown(sd) }[v];
+            if (md) insertAtCursor(body, md());
+            return;
+          }
           if (snippets[v] != null) insertAtCursor(body, snippets[v]);
         } },
           h('option', { value: '' }, 'Insert…'),
           h('option', { value: 'tools' }, 'Project tools list'),
           h('option', { value: 'assets' }, 'Third-party assets list'),
+          h('option', { value: 'story-characters' }, 'Characters (Story)'),
+          h('option', { value: 'story-locations' }, 'Locations (Story)'),
+          h('option', { value: 'story-factions' }, 'Factions (Story)'),
+          h('option', { value: 'story-outline' }, 'Plot outline (Story)'),
+          h('option', { value: 'story-timeline' }, 'Timeline (Story)'),
           h('option', { value: 'check' }, 'Checklist item'),
           h('option', { value: 'table' }, 'Table'),
           h('option', { value: 'heading' }, 'Sub-heading'),
@@ -3035,7 +3060,8 @@ document.addEventListener('keydown', (e) => {
   if (e.ctrlKey && e.key.toLowerCase() === 's') {
     e.preventDefault();
     flushGdd();
-  } else if (e.ctrlKey && e.key.toLowerCase() === 'f' && state.pid && state.view !== 'design') {
+    flushStory();
+  } else if (e.ctrlKey && e.key.toLowerCase() === 'f' && state.pid && state.view !== 'design' && state.view !== 'story') {
     e.preventDefault();
     if (state.view !== 'assets') { state.view = 'assets'; render(); }
     $('#search') && $('#search').focus();
@@ -3047,7 +3073,7 @@ document.addEventListener('keydown', (e) => {
     state.selected.clear();
     state.toolSel = null;
     render();
-  } else if (e.ctrlKey && !e.shiftKey && e.key.toLowerCase() === 'z' && state.page === 'project' && state.view !== 'design' && !/INPUT|TEXTAREA/.test(document.activeElement.tagName)) {
+  } else if (e.ctrlKey && !e.shiftKey && e.key.toLowerCase() === 'z' && state.page === 'project' && state.view !== 'design' && state.view !== 'story' && !/INPUT|TEXTAREA/.test(document.activeElement.tagName)) {
     // Text fields keep their own undo; elsewhere Ctrl+Z undoes the last batch edit.
     e.preventDefault();
     undoBatch();

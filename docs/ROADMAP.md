@@ -116,6 +116,14 @@ Still open:
   an author, missing files, placeholders, tools without a license) and what
   is worth checking (WIP or in review, deprecated, no source link). Each row
   links to exactly those assets. "Copy report" copies a Markdown checklist.
+- ~~**Story Builder**~~ done in 0.10.0: a Story tab with a story bible
+  (characters, locations, factions, items, lore), an outline of acts,
+  chapters and scenes, a world timeline with a player-order view, and
+  branching dialogue and quest graphs with Play and JSON export.
+  Follow-ups: zoom and "fit" for big graphs; select and move several boxes;
+  variables list for conditions and effects; export to engine formats
+  (Ink, Yarn Spinner, Dialogic); voice-line asset per dialogue line;
+  portraits in the bible list.
 - Ideas not started:
   - Duplicate detection (identical files in several folders).
   - Per-asset change history from the Activity log.
