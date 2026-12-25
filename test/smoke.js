@@ -206,20 +206,20 @@ const { scanProject, detectTools } = require('../src/scanner');
   assert.equal((await store2.getProject(id2)).name, 'My Game');
 
   // App preferences: defaults, validation, persistence.
-  assert.deepEqual(store2.config.prefs, { theme: 'dark', zoom: 1, autoUpdate: true, userName: '' });
+  assert.deepEqual(store2.config.prefs, { theme: 'dark', zoom: 1, autoUpdate: true, userName: '', claudeWrite: true });
   await store2.setPrefs({ theme: 'light', zoom: 1.25 });
   await store2.setPrefs({ theme: 'neon', zoom: 7 }); // invalid values are ignored
-  assert.deepEqual(store2.config.prefs, { theme: 'light', zoom: 1.25, autoUpdate: true, userName: '' });
+  assert.deepEqual(store2.config.prefs, { theme: 'light', zoom: 1.25, autoUpdate: true, userName: '', claudeWrite: true });
   await store2.setPrefs({ zoom: 0.9 }); // a partial patch keeps the other settings
-  assert.deepEqual(store2.config.prefs, { theme: 'light', zoom: 0.9, autoUpdate: true, userName: '' });
+  assert.deepEqual(store2.config.prefs, { theme: 'light', zoom: 0.9, autoUpdate: true, userName: '', claudeWrite: true });
   await store2.setPrefs({ autoUpdate: 'yes' }); // not a boolean: ignored
   assert.equal(store2.config.prefs.autoUpdate, true);
   await store2.setPrefs({ userName: `  ${'x'.repeat(80)}  ` }); // trimmed, capped at 60
   assert.equal(store2.config.prefs.userName.length, 60);
-  await store2.setPrefs({ theme: 'system', zoom: 1.1, autoUpdate: false, userName: 'Sam' });
+  await store2.setPrefs({ theme: 'system', zoom: 1.1, autoUpdate: false, userName: 'Sam', claudeWrite: true });
   const store3 = new Store(path.join(tmp, 'userdata2'));
   await store3.init();
-  assert.deepEqual(store3.config.prefs, { theme: 'system', zoom: 1.1, autoUpdate: false, userName: 'Sam' });
+  assert.deepEqual(store3.config.prefs, { theme: 'system', zoom: 1.1, autoUpdate: false, userName: 'Sam', claudeWrite: true });
   assert.equal(store3.userName(), 'Sam');
 
   fs.rmSync(tmp, { recursive: true, force: true });

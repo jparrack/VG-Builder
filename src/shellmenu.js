@@ -7,13 +7,17 @@
 // "Show more options" (or Shift+right-click), like other classic entries.
 
 const { execFile } = require('node:child_process');
+const path = require('node:path');
 
 const ROOT = 'HKCU\\Software\\Classes';
 const VERB = 'VGBuilder.EditGdd';
 
+// The logo ships next to the app's code; the exe itself has Electron's icon.
+const iconFor = (exe) => path.win32.join(path.win32.dirname(exe), 'resources', 'app', 'src', 'assets', 'icon.ico');
+
 function entries(exe) {
   const cmd = (arg) => `"${exe}" --gdd "${arg}"`;
-  const icon = `"${exe}",0`;
+  const icon = `"${iconFor(exe)}"`;
   const doc = 'Edit design doc with VG Builder';
   return [
     { key: `Directory\\shell\\${VERB}`, label: doc, icon, command: cmd('%1') },
@@ -41,4 +45,4 @@ async function unregister(root = ROOT) {
   for (const e of entries('x')) await reg(['delete', `${root}\\${e.key}`, '/f']).catch(() => {});
 }
 
-module.exports = { entries, register, unregister, ROOT, VERB };
+module.exports = { entries, iconFor, register, unregister, ROOT, VERB };

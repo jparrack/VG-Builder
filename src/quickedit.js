@@ -70,15 +70,25 @@ function parseJsonDoc(text) {
       id: typeof s.id === 'string' && s.id ? s.id : newId(),
       title: typeof s.title === 'string' ? s.title : '',
       body: typeof s.body === 'string' ? s.body : '',
+      ...sectionExtras(s),
     })),
   };
+}
+
+// Assignee, status and due date of a section, kept when present.
+function sectionExtras(s) {
+  const out = {};
+  if (typeof s.assignee === 'string' && s.assignee.trim()) out.assignee = s.assignee.trim().slice(0, 60);
+  if (['draft', 'review', 'done'].includes(s.status)) out.status = s.status;
+  if (typeof s.due === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s.due)) out.due = s.due;
+  return out;
 }
 
 function serializeJsonDoc(doc) {
   const clean = {
     title: String((doc && doc.title) || ''),
     updatedAt: new Date().toISOString(),
-    sections: ((doc && doc.sections) || []).map((s) => ({ id: String(s.id || newId()), title: String(s.title || ''), body: String(s.body || '') })),
+    sections: ((doc && doc.sections) || []).map((s) => ({ id: String(s.id || newId()), title: String(s.title || ''), body: String(s.body || ''), ...sectionExtras(s) })),
   };
   return JSON.stringify(clean, null, 2);
 }

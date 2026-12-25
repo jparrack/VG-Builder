@@ -130,6 +130,12 @@ Still open:
   export. Follow-ups: export in the exact formats Steamworks, Xbox Partner
   Center and PlayStation trophy tools accept; icon size checks per platform;
   localized titles and descriptions.
+- ~~**Design doc assignments**~~ done in 0.11.0: assignee, status and due date per
+  section, in My work and in the "Edit with VG Builder" window.
+- ~~**Claude integration**~~ done in 0.11.0: an MCP server (src/mcp.js) with 13 tools,
+  run by the app's own exe as Node. While the app is open the tools run
+  inside it over a private pipe (src/mcp-bridge.js). Follow-ups: writing
+  dialogue graphs; editing tools and external assets; a one-click setup.
 - Ideas not started:
   - Duplicate detection (identical files in several folders).
   - Per-asset change history from the Activity log.

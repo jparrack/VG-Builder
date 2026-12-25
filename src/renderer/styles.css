@@ -119,7 +119,7 @@ body.resizing-detail, body.resizing-detail * { cursor: col-resize !important; us
 
 /* ------------------------------------------------------------- sidebar */
 .brand { padding: 18px 16px 14px; font: 600 17px/1 var(--display); display: flex; align-items: center; gap: 10px; }
-.brand .logo { width: 26px; height: 26px; border-radius: var(--r-s); background: var(--signal); color: var(--on-signal); display: grid; place-items: center; font: 700 12px/1 var(--display); letter-spacing: .02em; }
+.brand .logo { width: 32px; height: 32px; display: block; }
 .side-section { padding: 6px 10px; }
 .side-title { font-size: 12px; font-weight: 600; color: var(--muted); padding: 4px 6px; display: flex; justify-content: space-between; align-items: center; }
 .side-list { overflow-y: auto; flex: 1; min-height: 0; }
@@ -713,3 +713,23 @@ input.ach-api { font-family: var(--mono); }
 textarea.ach-unlock { min-height: 90px; }
 .ach-form .section-h { margin-top: 18px; }
 @media (max-width: 1400px) { .ach-top { grid-template-columns: auto minmax(0, 1fr); } .ach-preview { grid-column: 1 / -1; flex-direction: row; flex-wrap: wrap; } }
+
+/* design doc: section assignee, status, due */
+.gdd-meta { flex-wrap: wrap; gap: 10px 14px; margin: 0 0 8px; }
+.gdd-meta > * { flex: none; }
+.gdd-meta-field { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); }
+.gdd-meta-field input[type=text] { width: 150px; }
+.gdd-meta-field input[type=date] { width: auto; }
+.gdd-sec-status { flex: none; font-size: 10px; font-weight: 600; padding: 0 6px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); white-space: nowrap; }
+.gdd-sec-status.st-draft { color: var(--warn); border-color: var(--warn-line); }
+.gdd-sec-status.st-review { color: var(--accent); border-color: var(--accent-line); }
+.gdd-sec-status.st-done { color: var(--ok); border-color: var(--ok-line); }
+.gdd-sec .avatar { width: 18px; height: 18px; font-size: 9px; }
+.gdd-sec-who { flex: 0 1 auto; max-width: 70px; font-size: 11px; }
+
+/* App settings: Claude */
+.claude-cmd { display: flex; gap: 8px; align-items: flex-start; }
+.claude-cmd pre { flex: 1; min-width: 0; margin: 0; padding: 8px 10px; background: var(--well); border: 1px solid var(--line); border-radius: var(--r-s); font-size: 11.5px; white-space: pre-wrap; word-break: break-all; max-height: 160px; overflow: auto; }
+.claude-cmd .btn { flex: none; }
+.pref-hint.warn { color: var(--warn); }
+.claude-examples { margin: 4px 0 0; padding-left: 18px; line-height: 1.7; }

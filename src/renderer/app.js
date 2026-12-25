@@ -380,6 +380,7 @@ async function openProject(id) {
   state.pid = id;
   loadStory(id); // in the background: the asset pane's "In the story" and Insert… use it
   loadAchievements(id);
+  loadGdd(); // in the background: My work lists sections assigned to you
   state.meta = null;
   state.scan = null;
   state.selected.clear();
@@ -717,7 +718,7 @@ function render() {
 function renderSidebar() {
   const sb = $('#sidebar');
   sb.replaceChildren(
-    h('div', { class: 'brand' }, h('div', { class: 'logo' }, 'VG'), 'VG Builder'),
+    h('div', { class: 'brand' }, h('img', { class: 'logo', src: '../assets/logo.svg', alt: '' }), 'VG Builder'),
     h('div', { class: 'side-section' },
       h('div', { class: 'side-title' }, 'Projects', h('button', { class: 'btn small icon', title: 'Add project', onclick: addProjectDialog }, '+'))),
     h('div', { class: 'side-list side-section' },
@@ -942,9 +943,40 @@ function appSettingsDialog() {
       pref('Interface size', 'Scales text and controls across the whole app.',
         segmented('zoom', [[0.9, '90%'], [1, '100%'], [1.1, '110%'], [1.25, '125%']])),
       updatesBox,
+      claudeSection(),
       dataBox),
     actions: [{ label: 'Done', value: null, primary: true }],
   }).then(() => { appSettingsDialog.redraw = null; appSettingsDialog.redrawUpdates = null; });
+}
+
+// ---- Claude: the MCP server, and how to connect Claude Code or the Claude app
+function claudeSection() {
+  const m = state.appInfo && state.appInfo.mcp;
+  if (!m) return null;
+  const q = (p) => `"${p}"`;
+  const codeCmd = `claude mcp add vg-builder --scope user --env ELECTRON_RUN_AS_NODE=1 -- ${q(m.exe)} ${q(m.script)}`;
+  const desktop = JSON.stringify({ mcpServers: { 'vg-builder': { command: m.exe, args: [m.script], env: { ELECTRON_RUN_AS_NODE: '1' } } } }, null, 2);
+  const copyBox = (text, label) => h('div', { class: 'claude-cmd' },
+    h('pre', { class: 'mono' }, text),
+    h('button', { class: 'btn small', onclick: () => guard(() => api.copy(text)).then(() => toast(`${label} copied`)) }, 'Copy'));
+  const write = h('input', { type: 'checkbox', checked: !state.prefs || state.prefs.claudeWrite !== false, onchange: async (e) => {
+    const saved = await guard(() => api.prefs.set({ claudeWrite: e.target.checked }));
+    if (saved) { state.prefs = saved; toast(saved.claudeWrite ? 'Claude can now change your projects.' : 'Claude can now only read your projects.'); }
+  } });
+  return [
+    h('div', { class: 'pref-group' }, 'Claude'),
+    h('p', { class: 'pref-hint', style: 'margin-top:0' }, 'Let Claude work with your projects from Claude Code or the Claude desktop app: read and edit the design doc, story and achievements, and look through and annotate assets. Claude can\'t delete anything. Its changes are listed in Activity as "Claude", and if you have a document open, you can keep your own version.'),
+    h('label', { class: 'check' }, write, 'Let Claude change projects (when off, Claude can only read them)'),
+    m.dev ? h('p', { class: 'pref-hint warn' }, 'This is a development copy of VG Builder: these commands point at its source folder.')
+      : !m.installed ? h('p', { class: 'pref-hint warn' }, 'Install VG Builder first (run it and choose Install), so these paths stay the same after updates.') : null,
+    pref('Claude Code', 'Run this once in a terminal. Claude Code then has VG Builder in every folder.', copyBox(codeCmd, 'Command')),
+    pref('Claude desktop app', 'In the Claude app, open Settings > Developer > Edit Config, add this to claude_desktop_config.json (merge it into "mcpServers" if you have others), then restart Claude.', copyBox(desktop, 'Settings')),
+    pref('Try asking', null, h('ul', { class: 'pref-hint claude-examples' },
+      h('li', null, '"Review my design doc and point out gaps."'),
+      h('li', null, '"Add three side quests to the outline, after Act 2."'),
+      h('li', null, '"Which third-party assets are missing a license?"'),
+      h('li', null, '"Write achievements for every scene marked done."'))),
+  ];
 }
 
 const pref = (label, hint, ...control) => h('div', { class: 'pref' }, h('div', { class: 'pref-label' }, label), hint ? h('div', { class: 'pref-hint' }, hint) : null, ...control);
@@ -1345,7 +1377,7 @@ function renderMain() {
     h('div', { class: 'spacer' }),
     h('button', { class: 'btn', onclick: () => guard(() => api.shell.reveal(state.pid, '.')) }, 'Open folder'),
     h('button', { class: 'btn', disabled: state.scanning, onclick: () => rescan() }, state.scanning ? 'Scanning…' : 'Rescan'));
-  const openMine = myOpenWork().length;
+  const openMine = myOpenWork().length + mySections().length;
   const tabs = h('div', { class: 'tabs' }, VIEWS.map(([k, label]) =>
     h('button', { class: 'tab' + (state.view === k ? ' active' : ''), onclick: () => { flushGdd(); flushStory(); flushAchievements(); state.view = k; render(); } }, label,
       k === 'mywork' && openMine ? h('span', { class: 'tab-count', title: `${openMine} open asset${openMine === 1 ? '' : 's'} assigned to you` }, openMine) : null)));
@@ -2303,6 +2335,8 @@ function dueField() {
   return dates.find((f) => /due|deadline/i.test(f.name)) || dates[0] || null;
 }
 const myOpenWork = () => buildItems().filter((it) => { const m = itemMetaOf(it); return isMine(m) && !DONE_STATUSES.has(m.status); });
+// Design doc sections assigned to me and not done (when the doc is loaded).
+const mySections = () => (state.gdd && state.gdd.pid === state.pid && state.gdd.doc ? state.gdd.doc.sections.filter((s) => sameName(s.assignee, myName()) && s.status !== 'done') : []);
 
 // Show one asset in the Assets tab, with a filter that keeps it in view.
 function openInAssets(key, who) {
@@ -2316,6 +2350,30 @@ function openInAssets(key, who) {
   select1(key);
   const el = document.querySelector(`#main [data-key="${CSS.escape(key)}"]`);
   if (el) el.scrollIntoView({ block: 'nearest' });
+}
+
+// My work: design doc sections assigned to me.
+function mySectionsPanel() {
+  if (!state.gdd || state.gdd.pid !== state.pid) { loadGdd(); return null; }
+  const g = state.gdd;
+  if (g.loading || !g.doc) return null;
+  const all = g.doc.sections.filter((s) => sameName(s.assignee, myName()));
+  if (!all.length) return null;
+  const today = new Date().toISOString().slice(0, 10);
+  const open = all.filter((s) => s.status !== 'done').sort((a, b) => (a.due || '9999').localeCompare(b.due || '9999'));
+  const row = (s) => h('div', { class: 'work-row', tabindex: '0', role: 'button', onclick: () => openSection(s.id), onkeydown: (e) => { if (e.key === 'Enter') openSection(s.id); } },
+    h('span', { class: 'ellipsis' }, s.title || 'Untitled section'),
+    s.status ? h('span', { class: `gdd-sec-status st-${s.status}` }, SECTION_STATUS[s.status]) : h('span', { class: 'muted' }, 'Not started'),
+    h('span', { class: 'nowrap' + (s.due && s.due < today && s.status !== 'done' ? ' overdue' : ' muted') }, s.due ? `${s.due < today && s.status !== 'done' ? 'Overdue, ' : 'Due '}${new Date(s.due + 'T00:00').toLocaleDateString()}` : ''),
+    h('span'));
+  return h('div', { class: 'panel' }, h('h3', null, `Design doc sections (${open.length})`),
+    open.length ? h('div', { class: 'work-list with-due' }, open.map(row)) : h('div', { class: 'muted' }, 'All your sections are done.'),
+    all.length > open.length ? h('details', { class: 'work-done' }, h('summary', null, `Done (${all.length - open.length})`), h('div', { class: 'work-list with-due' }, all.filter((s) => s.status === 'done').map(row))) : null);
+}
+function openSection(id) {
+  state.view = 'design';
+  if (state.gdd) { state.gdd.sel = id; state.gdd.mode = 'edit'; }
+  render();
 }
 
 function viewMyWork() {
@@ -2357,11 +2415,12 @@ function viewMyWork() {
 
   return [
     adoptBanner(),
-    h('p', { class: 'muted', style: 'margin-top:0' }, `Assets assigned to ${me || 'you'}, and who on the team is working on what. `,
+    h('p', { class: 'muted', style: 'margin-top:0' }, `Design doc sections and assets assigned to ${me || 'you'}, and who on the team is working on what. `,
       h('button', { class: 'linklike', onclick: () => appSettingsDialog() }, 'Change your name')),
     h('div', { class: 'two-col' },
       h('div', null,
-        h('div', { class: 'panel' }, h('h3', null, `Assigned to you (${open.length})`),
+        mySectionsPanel(),
+        h('div', { class: 'panel' }, h('h3', null, `Assets assigned to you (${open.length})`),
           open.length
             ? h('div', { class: 'work-list' + (due ? ' with-due' : '') }, open.map((it) => workRow(it, 'me')))
             : h('div', { class: 'muted' }, mineAll.length ? 'Everything assigned to you is approved or final.'
@@ -2592,7 +2651,7 @@ async function loadGdd() {
   state.gdd.doc = doc || null;
   state.gdd.savedAt = doc ? doc.updatedAt : null;
   state.gdd.sel = doc && doc.sections[0] ? doc.sections[0].id : null;
-  if (state.view === 'design') renderMain();
+  if (['design', 'mywork', 'overview'].includes(state.view)) renderMain(); // the My work tab counts sections too
 }
 
 function gddStatusText() {
@@ -2605,7 +2664,9 @@ function gddStatusText() {
     : c.state === 'edited' ? ' · Markdown copy paused: the file was edited (see Project settings)'
       : c.state === 'error' ? ` · Markdown copy failed: ${c.message || 'see Project settings'}`
         : c.at ? ` · Copy: ${c.display.split(/[\\/]/).pop()} updated ${new Date(c.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : ` · Copy: ${c.display.split(/[\\/]/).pop()}`;
-  return `${words.toLocaleString()} words · ${g.doc.sections.length} sections · ${saved}${copy}`;
+  const tracked = g.doc.sections.filter((s) => s.status).length;
+  const done = g.doc.sections.filter((s) => s.status === 'done').length;
+  return `${words.toLocaleString()} words · ${g.doc.sections.length} sections${tracked ? ` (${done} done)` : ''} · ${saved}${copy}`;
 }
 function updateGddStatus() {
   const el = $('#gdd-status');
@@ -2653,14 +2714,14 @@ function flushGdd(opts = {}) {
 }
 
 // ---- reload when another PC saves the doc (shared folder)
-async function gddCheckRemote() {
+async function gddCheckRemote(opts = {}) {
   const g = state.gdd;
-  if (!g || !g.doc || g.loading || g.saving || state.view !== 'design' || state.page !== 'project' || g.pid !== state.pid) return;
+  if (!g || !g.doc || g.loading || g.saving || (!opts.anyView && state.view !== 'design') || state.page !== 'project' || g.pid !== state.pid) return;
   if (document.visibilityState !== 'visible') return;
   const r = await api.gdd.check(g.pid).catch(() => null);
   if (!r || !r.changed || state.gdd !== g || g.saving) return;
   const typing = $('.gdd-main') && $('.gdd-main').contains(document.activeElement);
-  if (!g.dirty && !typing) return gddReload('The design doc was updated from another PC.');
+  if (!g.dirty && !typing) return gddReload('The design doc was updated somewhere else.');
   if (r.hash === g.dismissedHash) return;
   clearTimeout(g.timer); // no autosave while the choice is waiting
   g.remote = { hash: r.hash };
@@ -2760,7 +2821,7 @@ function gddDrawRemoteBanner() {
 function gddRemoteBanner() {
   const g = state.gdd;
   if (!g || !g.remote) return null;
-  const where = 'on another PC or in an "Edit with VG Builder" window';
+  const where = '(on another PC, by Claude, or in an "Edit with VG Builder" window)';
   return h('div', { class: 'gdd-remote', role: 'alert' },
     h('div', { style: 'flex:1' },
       h('strong', null, 'This file has been updated.'), ' ',
@@ -2843,6 +2904,8 @@ function viewDesign() {
     } },
       h('span', { class: 'gdd-sec-num' }, i + 1),
       h('span', { class: 'gdd-sec-title ellipsis' }, s.title || 'Untitled section'),
+      s.status ? h('span', { class: `gdd-sec-status st-${s.status}`, title: SECTION_STATUS[s.status] }, SECTION_STATUS[s.status]) : null,
+      s.assignee ? avatar(s.assignee) : null,
       h('span', { class: 'gdd-sec-tools' },
         h('button', { class: 'btn icon small', title: 'Move up', onclick: (e) => { e.stopPropagation(); move(i, -1); } }, '↑'),
         h('button', { class: 'btn icon small', title: 'Move down', onclick: (e) => { e.stopPropagation(); move(i, 1); } }, '↓')))));
@@ -2948,6 +3011,7 @@ function viewDesign() {
           g.sel = (doc.sections[i] || doc.sections[i - 1] || {}).id || null;
           restructure();
         } }, 'Delete section')),
+      sectionMetaRow(sec, () => { gddChanged(); renderMain(); }, people(), myName()),
       body);
   }
 
@@ -3108,7 +3172,21 @@ function onDiskChange(id) {
 }
 api.onProjectChanged(onDiskChange);
 // Saved in an "Edit with VG Builder" window: check now rather than at the next poll.
-api.onGddExternal((id) => state.gdd && state.gdd.pid === id && gddCheckRemote());
+// Changed by Claude or an "Edit with VG Builder" window: with nothing unsaved
+// here, show the new version; otherwise offer the choice.
+api.onGddExternal((id) => {
+  const g = state.gdd;
+  if (!g || g.pid !== id || g.loading) return;
+  if (!g.dirty && !g.saving) return gddReload(state.view === 'design' ? 'The design doc was updated.' : null);
+  gddCheckRemote({ anyView: true });
+});
+api.onDataExternal((kind, id) => {
+  const x = kind === 'story' ? state.story : kind === 'achievements' ? state.ach : null;
+  if (!x || x.pid !== id || x.loading) return;
+  const inView = state.view === kind;
+  if (!x.dirty && !x.saving) return kind === 'story' ? storyReload(inView ? 'The story was updated.' : null) : achReload(inView ? 'The achievements were updated.' : null);
+  if (kind === 'story') storyCheckRemote({ anyView: true }); else achCheckRemote({ anyView: true });
+});
 api.onOpenProject((id) => state.projects.some((p) => p.id === id) && openProject(id));
 api.onStorageStatus((s) => {
   state.storage = s;

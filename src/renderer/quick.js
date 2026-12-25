@@ -205,6 +205,8 @@ function editorView() {
     } },
       h('span', { class: 'gdd-sec-num' }, i + 1),
       h('span', { class: 'gdd-sec-title ellipsis' + (!s.title && s.noHeading ? ' muted' : '') }, label(s)),
+      s.status ? h('span', { class: `gdd-sec-status st-${s.status}`, title: SECTION_STATUS[s.status] }, SECTION_STATUS[s.status]) : null,
+      s.assignee ? h('span', { class: 'gdd-sec-who muted ellipsis', title: `Assigned to ${s.assignee}` }, s.assignee.split(/\s+/)[0]) : null,
       h('span', { class: 'gdd-sec-tools' },
         h('button', { class: 'btn icon small', title: 'Move up', onclick: (e) => { e.stopPropagation(); move(i, -1); } }, '↑'),
         h('button', { class: 'btn icon small', title: 'Move down', onclick: (e) => { e.stopPropagation(); move(i, 1); } }, '↓')))));
@@ -279,6 +281,7 @@ function editorView() {
           g.sel = (doc.sections[i] || doc.sections[i - 1] || {}).id || null;
           restructure();
         } }, 'Delete section')),
+      g.info.kind === 'json' ? sectionMetaRow(sec, () => { gddChanged(); render(); }, g.info.people, g.info.me) : null,
       body);
   }
 

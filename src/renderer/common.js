@@ -308,3 +308,24 @@ function inlineMd(text) {
   if (last < text.length) frag.append(text.slice(last));
   return frag;
 }
+
+// ---- design doc sections: who writes each one, its status and due date
+const SECTION_STATUS = { draft: 'Draft', review: 'In review', done: 'Done' };
+// names: people to suggest; me: this PC's user name (for "Me").
+function sectionMetaRow(sec, onChange, names, me) {
+  const set = (k, v) => {
+    if (v) sec[k] = v; else delete sec[k];
+    onChange();
+  };
+  const who = h('input', { type: 'text', class: 'gdd-assignee', list: 'dl-section-people', value: sec.assignee || '', placeholder: 'Nobody', 'aria-label': 'Assigned to', 'data-fk': 'sec-assignee',
+    onchange: (e) => set('assignee', e.target.value.trim().slice(0, 60)) });
+  return h('div', { class: 'row gdd-meta' },
+    h('label', { class: 'gdd-meta-field' }, h('span', null, 'Assigned to'), who,
+      me && (sec.assignee || '').toLowerCase() !== me.toLowerCase() ? h('button', { class: 'btn small', type: 'button', title: `Assign to ${me}`, onclick: () => set('assignee', me) }, 'Me') : null,
+      h('datalist', { id: 'dl-section-people' }, (names || []).map((n) => h('option', { value: n })))),
+    h('div', { class: 'seg', role: 'radiogroup', 'aria-label': 'Section status' },
+      [['', 'Not started'], ...Object.entries(SECTION_STATUS)].map(([k, label]) =>
+        h('button', { class: 'btn small' + ((sec.status || '') === k ? ' primary' : ''), type: 'button', role: 'radio', 'aria-checked': String((sec.status || '') === k), onclick: () => set('status', k) }, label))),
+    h('label', { class: 'gdd-meta-field' }, h('span', null, 'Due'),
+      h('input', { type: 'date', value: sec.due || '', 'aria-label': 'Due date', onchange: (e) => set('due', e.target.value) })));
+}

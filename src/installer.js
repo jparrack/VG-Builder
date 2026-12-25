@@ -19,6 +19,7 @@ const AUMID = 'app.vgbuilder.desktop';
 
 const installDir = () => path.join(process.env.LOCALAPPDATA || path.join(app.getPath('home'), 'AppData', 'Local'), 'Programs', APP_NAME);
 const installedExe = () => path.join(installDir(), EXE_NAME);
+const installedIcon = () => shellMenu.iconFor(installedExe());
 const currentDir = () => path.dirname(process.execPath);
 const shortcutPaths = () => [
   path.join(app.getPath('desktop'), `${APP_NAME}.lnk`),
@@ -69,14 +70,14 @@ async function install() {
   const exe = installedExe();
   for (const lnk of shortcutPaths()) {
     await fsp.mkdir(path.dirname(lnk), { recursive: true });
-    shell.writeShortcutLink(lnk, fs.existsSync(lnk) ? 'replace' : 'create', { target: exe, cwd: dest, description: 'Track game assets and tools', icon: exe, iconIndex: 0, appUserModelId: AUMID });
+    shell.writeShortcutLink(lnk, fs.existsSync(lnk) ? 'replace' : 'create', { target: exe, cwd: dest, description: 'Track game assets and tools', icon: installedIcon(), iconIndex: 0, appUserModelId: AUMID });
   }
   const v = (name, type, data) => reg(['add', UNINSTALL_KEY, '/v', name, '/t', type, '/d', String(data), '/f']);
   await v('DisplayName', 'REG_SZ', APP_NAME);
   await v('DisplayVersion', 'REG_SZ', app.getVersion());
   await v('Publisher', 'REG_SZ', APP_NAME);
   await v('InstallLocation', 'REG_SZ', dest);
-  await v('DisplayIcon', 'REG_SZ', `${exe},0`);
+  await v('DisplayIcon', 'REG_SZ', installedIcon());
   await v('UninstallString', 'REG_SZ', `"${exe}" --uninstall`);
   await v('QuietUninstallString', 'REG_SZ', `"${exe}" --uninstall --silent`);
   await v('NoModify', 'REG_DWORD', 1);

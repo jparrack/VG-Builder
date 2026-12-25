@@ -60,14 +60,14 @@ function flushAchievements(opts = {}) {
   });
 }
 
-async function achCheckRemote() {
+async function achCheckRemote(opts = {}) {
   const a = state.ach;
-  if (!a || !a.data || a.loading || a.saving || a.remote || state.view !== 'achievements' || state.page !== 'project' || a.pid !== state.pid) return;
+  if (!a || !a.data || a.loading || a.saving || a.remote || (!opts.anyView && state.view !== 'achievements') || state.page !== 'project' || a.pid !== state.pid) return;
   if (document.visibilityState !== 'visible') return;
   const r = await api.achievements.check(a.pid).catch(() => null);
   if (!r || !r.changed || state.ach !== a || a.saving) return;
   const typing = $('.ach') && $('.ach').contains(document.activeElement) && /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName);
-  if (!a.dirty && !typing) return achReload('The achievements were updated from another PC.');
+  if (!a.dirty && !typing) return achReload('The achievements were updated somewhere else.');
   if (r.hash === a.dismissedHash) return;
   clearTimeout(a.timer);
   a.remote = { hash: r.hash };
@@ -95,7 +95,7 @@ function achBanner() {
   if (!a || !a.remote) return null;
   return h('div', { class: 'gdd-remote story-remote', role: 'alert' },
     h('div', { style: 'flex:1' }, h('strong', null, 'This file has been updated.'), ' ',
-      a.dirty ? 'A newer version of the achievements was saved on another PC while you were editing. Your changes here aren\'t saved yet.' : 'A newer version of the achievements was saved on another PC.'),
+      a.dirty ? 'A newer version of the achievements was saved (on another PC or by Claude) while you were editing. Your changes here aren\'t saved yet.' : 'A newer version of the achievements was saved on another PC or by Claude.'),
     h('button', { class: 'btn small primary', title: 'Show the newer version. Your unsaved changes here are discarded.', onclick: () => achReload('Showing the newer version.') }, 'Use newer version'),
     h('button', { class: 'btn small', title: 'Save the version in this window over the newer one.', onclick: () => {
       a.remote = null;

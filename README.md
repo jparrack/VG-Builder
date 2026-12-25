@@ -1,3 +1,5 @@
+<img src="docs/logo/app-icon.svg" width="96" alt="">
+
 # VG Builder
 
 A Windows desktop app that tracks the **assets** and the **tools** used in your video game projects.
@@ -15,6 +17,7 @@ A Windows desktop app that tracks the **assets** and the **tools** used in your 
   - Saves automatically to `.vgbuilder/gdd.json`.
   - **Always-up-to-date Markdown copy** (Project settings > Design doc): pick a file, such as `docs/GDD.md` or a note in your Obsidian vault, and VG Builder rewrites it after every save. A file inside the project is remembered with the project, so teammates keep it updated too; one outside is remembered on this PC only. It works one way. If the file is edited elsewhere, updates pause, with Overwrite or Stop copying, so edits are never lost. Copy it, or export it as a `.md` file.
   - If the doc is saved somewhere else while it's open (another PC, or an "Edit with VG Builder" window), it picks up the newer version. If you have unsaved edits, it says **This file has been updated** and you choose: **Use newer version**, or **Keep my version** to save yours over it. Closing or switching tabs before choosing keeps the newer version and saves yours as a `gdd.conflict-<PC>-<time>.json` copy.
+  - **Assign sections:** give each section a person, a status (Draft, In review, Done) and a due date. The section list shows them, and your own sections are in **My work**, with overdue ones flagged. The "Edit with VG Builder" window has the same controls for design docs (a Markdown note has nowhere to store them).
   - **Edit with VG Builder** from Explorer: right-click a project folder (or the empty space inside one) or a `gdd.json` and choose **Edit design doc with VG Builder**, or right-click a Markdown note (`.md`) and choose **Edit with VG Builder**. On Windows 11 these are under **Show more options** (or Shift+right-click). It opens just that doc in its own window, with sections, Write/Preview and the same keys, and saves back to that file as you type.
     - A project VG Builder knows is saved the same way as in the app, including to the shared folder. A folder that isn't a project gets `.vgbuilder\gdd.json` on the first save, after you pick a template.
     - A Markdown note is edited in place: it's split into sections at its top-level headings, and everything else (properties, text before the first heading, sub-headings, `[[links]]`, code) is written back exactly as it was.
@@ -33,6 +36,11 @@ A Windows desktop app that tracks the **assets** and the **tools** used in your 
   - **Story links:** tie it to quests, dialogue, scenes or characters from the Story tab. Those show their achievements too, and an asset used as an icon says so in its details.
   - **Status and checks:** Idea, Designed, Implemented or Tested, with a progress bar and point and trophy totals. Achievements missing a title, description, icon, unlock condition or valid API name, or sharing an API name, are flagged, as is more than one platinum trophy.
   - **Export CSV** (a spreadsheet, one row each) and **Export JSON** (for your engine or build scripts). The design doc's Insert… menu adds an achievements list.
+- **Work with Claude** (App settings > Claude). VG Builder includes an MCP server, so Claude Code or the Claude desktop app can read your projects and help write them. The settings page has the command or config to copy.
+  - Claude can read and edit the design doc, story bible, outline, timeline and achievements, read dialogue and quests, and search assets and update their notes. It can't delete anything or change your files.
+  - Changes are saved straight away and listed in Activity as "Claude". If you have unsaved edits in the same document, you get the usual **This file has been updated** choice.
+  - Turn off **Let Claude change projects** to make it read-only.
+  - It works whether VG Builder is open or closed. It runs only on this PC, but what Claude reads is sent to Claude as part of your conversation.
 - **Asset browser**: grid and list views, image thumbnails, audio and video previews, search, and filters (type, status, origin, tag, issues). Ctrl/Shift-click (or Ctrl+A) selects several items for batch edits. Each batch edit shows what it changed with an **Undo** button, and Ctrl+Z undoes batch edits newest first (the last 20 for the open project). Undo puts back only the fields that edit changed.
   - Art comes first: images, models, materials and audio lead the list, and code, config and docs are hidden until you click "Show code & doc files" (any search or filter shows them too). Sort by art first, folder, name or recently changed.
   - Source files the app can't draw (`.aseprite`, `.kra`, `.psd`, `.blend`…) show the image exported from them: same name (`sky_bg.kra` → `sky_bg.png`) or a name that starts with it (`hero.aseprite` → `hero_run.png`).
@@ -132,6 +140,8 @@ Copies running from source (`npm start`) only link to the release page.
 The app installs an update only if it can verify the checksum: GitHub's own digest of the asset, the `.sha256` file, or a line in the notes containing the hash. Otherwise it only offers the release page. For ARM PCs, also attach the zip from `npm run package:arm64` and its `.sha256`.
 
 ## Develop
+
+The logo is drawn in `scripts/build-icons.js`; `npm run icons` rebuilds the icon and the files in `docs/logo`. Shortcuts, windows and Explorer entries use it, but `VG Builder.exe` keeps Electron's icon, because changing the exe would make Smart App Control block it.
 
 ```powershell
 npm install

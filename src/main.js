@@ -607,7 +607,7 @@ const handlers = {
     const st = updater.status();
     return shell.openExternal((st.latest && st.latest.notesUrl) || st.releasesPage);
   },
-  'app:info': () => ({ defaultUserName: defaultUserName(), version: app.getVersion(), portable: installer.isPortableBuild(), installed: installer.isInstalledCopy(), installDir: installer.installDir(), startProject: takePendingProject() }),
+  'app:info': () => ({ defaultUserName: defaultUserName(), version: app.getVersion(), portable: installer.isPortableBuild(), installed: installer.isInstalledCopy(), installDir: installer.installDir(), startProject: takePendingProject(), mcp: mcpCommand() }),
 };
 
 // Work still running (e.g. a save sent as a window closes) is waited for before quitting.
@@ -664,6 +664,8 @@ async function onRendererGone(details) {
   else app.quit();
 }
 
+// Title bar and taskbar. (The exe's own icon stays Electron's: see scripts/build-icons.js.)
+const APP_ICON = path.join(__dirname, 'assets', process.platform === 'win32' ? 'icon.ico' : 'icon.png');
 function createWindow() {
   win = new BrowserWindow({
     width: 1440,
@@ -672,6 +674,7 @@ function createWindow() {
     minHeight: 640,
     backgroundColor: windowBg(),
     title: 'VG Builder',
+    icon: APP_ICON,
     show: false,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
@@ -683,6 +686,39 @@ function createWindow() {
   win.webContents.on('render-process-gone', (_e, details) => onRendererGone(details));
   prepareWindow(win);
   win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
+}
+
+// ------------------------------------------------------------ Claude (MCP)
+// Claude starts src/mcp.js with this app's own executable running as Node.
+// While the app is open, the tools run here, through a private pipe.
+const mcpTools = require('./mcp-tools');
+const mcpBridge = require('./mcp-bridge');
+function mcpCommand() {
+  // Prefer the installed copy, whose path doesn't change between updates.
+  const installedExe = path.join(installer.installDir(), 'VG Builder.exe');
+  const useInstalled = app.isPackaged && fs.existsSync(installedExe);
+  const exe = useInstalled ? installedExe : process.execPath;
+  const script = useInstalled ? path.join(installer.installDir(), 'resources', 'app', 'src', 'mcp.js') : path.join(__dirname, 'mcp.js');
+  return { exe, script, installed: useInstalled, dev: !app.isPackaged };
+}
+function startMcpBridge() {
+  const backend = {
+    store,
+    scan: async (id) => scanCache.get(id) || doScan(id),
+    changed: (kind, id) => {
+      if (kind === 'project') return send('project-changed', id);
+      if (kind === 'gdd') {
+        send('gdd-external', id);
+        for (const q of quickWins.values()) if (q.pid === id && !q.win.isDestroyed()) q.win.webContents.send('quick-check');
+        return;
+      }
+      send('data-external', kind, id);
+    },
+  };
+  mcpBridge.startServer(app.getPath('userData'), async (name, args) => {
+    if (name !== 'tool') throw new Error('Unknown request.');
+    return mcpTools.callTool(backend, String(args.name), args.args || {});
+  });
 }
 
 // Shared by the main window and the design doc windows.
@@ -793,6 +829,7 @@ async function openQuick(p, cwd) {
     minHeight: 460,
     backgroundColor: windowBg(),
     title: `${q.target.name}: design doc`,
+    icon: APP_ICON,
     show: false,
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true },
   });
@@ -819,6 +856,20 @@ async function openQuick(p, cwd) {
   return w;
 }
 
+// Names to suggest for "Assigned to": this PC's user, asset assignees, people in Activity.
+function peopleOf(meta, doc) {
+  const names = new Map();
+  const add = (n) => { if (n && String(n).trim()) names.set(String(n).trim().toLowerCase(), String(n).trim()); };
+  add(store.userName());
+  if (meta) {
+    for (const a of Object.values(meta.assets || {})) add(a.assignee);
+    for (const x of meta.external || []) add(x.assignee);
+    for (const a of (meta.activity || []).slice(0, 500)) add(a.by);
+  }
+  for (const s of (doc && doc.sections) || []) add(s.assignee);
+  return [...names.values()].sort((a, b) => a.localeCompare(b));
+}
+
 const quickHandlers = {
   'quick:open': async (q) => {
     const r = await inQueue(q, () => quickedit.openDoc(q.target, ioOf(q)));
@@ -835,6 +886,8 @@ const quickHandlers = {
       folder: q.target.folder,
       titleLine: q.target.kind !== 'md' || !!r.meta.titleLine,
       project: q.pid ? { id: q.pid, name: (project && project.name) || q.target.name, shared: store.isShared() } : null,
+      me: store.userName(),
+      people: peopleOf(project, r.doc),
       isCopy: !!r.projectDoc,
     };
   },
@@ -925,6 +978,7 @@ app.whenReady().then(async () => {
   updater = new Updater({ userDir: app.getPath('userData'), canInstall: installer.isPortableBuild() });
   await updater.load();
   updater.on('status', (s) => send('update-status', s));
+  if (!process.env.VGB_SNAPSHOT || process.env.VGB_MCP_BRIDGE) startMcpBridge();
   const gdd = argAfter(process.argv, '--gdd');
   if (gdd) {
     if (!(await openQuick(gdd))) return app.quit();

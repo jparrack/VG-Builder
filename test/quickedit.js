@@ -170,6 +170,8 @@ const { MARK } = require('../src/gddcopy');
   assert.equal(list[0].command, `"${exe}" --gdd "%1"`);
   assert.equal(list[1].command, `"${exe}" --gdd "%V"`);
   assert.equal(list[2].appliesTo, 'System.FileName:="gdd.json"');
+  assert.equal(list[0].icon, '"C:\\Users\\Someone\\AppData\\Local\\Programs\\VG Builder\\resources\\app\\src\\assets\\icon.ico"');
+  assert.ok(fs.existsSync(path.join(__dirname, '..', 'src', 'assets', 'icon.ico')), 'the icon ships with the app');
   if (process.platform === 'win32') {
     // Written under a throwaway key, read back, removed.
     const root = 'HKCU\\Software\\VGBuilderTest\\Classes';

@@ -214,6 +214,8 @@ function normalizePrefs(p, base = { theme: 'dark', zoom: 1, autoUpdate: true, us
     autoUpdate: typeof o.autoUpdate === 'boolean' ? o.autoUpdate : base.autoUpdate !== false,
     // The name shown on this person's changes; empty means the Windows user name.
     userName: typeof o.userName === 'string' ? o.userName.trim().slice(0, 60) : base.userName || '',
+    // Claude (through the MCP server) may change projects, not only read them.
+    claudeWrite: typeof o.claudeWrite === 'boolean' ? o.claudeWrite : base.claudeWrite !== false,
   };
 }
 
@@ -688,7 +690,7 @@ class Store extends EventEmitter {
     const now = new Date();
     const entry = { at: now.toISOString(), text: str(text, 500) };
     if (extra.system) entry.sys = true; // done by the app itself
-    else entry.by = this.userName();
+    else entry.by = extra.by ? str(extra.by, 60) : this.userName();
     if (extra.assets && extra.assets.length) {
       entry.assets = strList(extra.assets).slice(0, MAX_REFS);
       if (extra.assets.length > MAX_REFS) entry.more = extra.assets.length - MAX_REFS;
@@ -892,10 +894,10 @@ class Store extends EventEmitter {
         else m.assets[rel] = next;
         if (refs.length === 1) {
           const changes = diffAsset(before, m.assets[rel] || {});
-          if (changes.length) this.log(m, `Edited ${path.posix.basename(rel)}`, { assets: refs, changes });
+          if (changes.length) this.log(m, `Edited ${path.posix.basename(rel)}`, { assets: refs, changes, by: opts.by });
         }
       }
-      if (refs.length > 1) this.log(m, str(opts.note, 500) || `Batch-edited ${refs.length} assets`, { assets: refs });
+      if (refs.length > 1) this.log(m, str(opts.note, 500) || `Batch-edited ${refs.length} assets`, { assets: refs, by: opts.by });
     });
   }
 
@@ -1161,6 +1163,26 @@ class Store extends EventEmitter {
     });
   }
 
+  // A change from outside the window that has the doc open (Claude, through
+  // the MCP server): read, change and write in one step, without marking it
+  // as seen here, so an open editor notices "This file has been updated".
+  // fn(data) changes the clean data in place. note: logged in Activity as by.
+  async modifyDoc(id, kind, fn, { by, note } = {}) {
+    const clean = kind === 'gdd' ? (d, stamp) => cleanGdd(d, stamp) : DATA_CLEAN[kind];
+    if (!clean) throw new Error('Unknown document.');
+    const result = await this.enqueue(queueKey(id, kind), async () => {
+      const text = await this.readDoc(id, kind);
+      const data = text == null ? clean({}, false) : clean(parseJson(text, DOC_FILES[kind]), false);
+      const out = fn(data);
+      const next = clean(data, true);
+      await this.writeDoc(id, kind, toText(next));
+      return { data: next, out };
+    });
+    const text = typeof note === 'function' ? note() : note; // a function can name what fn changed
+    if (text) await this.mutate(id, (m) => this.log(m, text, { by }));
+    return result;
+  }
+
   dataBase(kind) {
     return kind === 'story' ? this.storyBase : this.achievementsBase;
   }
@@ -1274,11 +1296,20 @@ function cleanAchievements(d, stampNow) {
 }
 const DATA_CLEAN = { story: (d, stamp) => cleanStory(d, stamp), achievements: (d, stamp) => cleanAchievements(d, stamp) };
 
+const SECTION_STATUS = ['draft', 'review', 'done'];
 function cleanGdd(doc, stampNow) {
   return {
     title: str(doc && doc.title, 300),
     updatedAt: stampNow ? new Date().toISOString() : str(doc && doc.updatedAt),
-    sections: (doc && Array.isArray(doc.sections) ? doc.sections : []).slice(0, 500).map((s) => ({ id: str(s.id) || uid(), title: str(s.title, 300), body: str(s.body, 500000) })),
+    sections: (doc && Array.isArray(doc.sections) ? doc.sections : []).slice(0, 500).map((s) => {
+      const out = { id: str(s.id) || uid(), title: str(s.title, 300), body: str(s.body, 500000) };
+      // Who writes it, how far along it is, and when it's due (all optional).
+      const who = str(s.assignee, 60).trim();
+      if (who) out.assignee = who;
+      if (SECTION_STATUS.includes(s.status)) out.status = s.status;
+      if (/^\d{4}-\d{2}-\d{2}$/.test(str(s.due))) out.due = s.due;
+      return out;
+    }),
   };
 }
 

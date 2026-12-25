@@ -121,6 +121,7 @@ contextBridge.exposeInMainWorld('vg', {
   onProjectChanged: (cb) => ipcRenderer.on('project-changed', (_e, id) => cb(id)),
   onGddExternal: (cb) => ipcRenderer.on('gdd-external', (_e, id) => cb(id)),
   onOpenProject: (cb) => ipcRenderer.on('open-project', (_e, id) => cb(id)),
+  onDataExternal: (cb) => ipcRenderer.on('data-external', (_e, kind, id) => cb(kind, id)),
   // The "Edit with VG Builder" window: works only on the file it was opened on.
   quick: {
     open: () => call('quick:open'),

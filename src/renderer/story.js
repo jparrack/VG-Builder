@@ -110,14 +110,14 @@ function updateStoryStatus() {
 const plural = (n, one, many) => `${n.toLocaleString()} ${n === 1 ? one : many || one + 's'}`;
 
 // ---- updated somewhere else (another PC with a shared folder, a restore…)
-async function storyCheckRemote() {
+async function storyCheckRemote(opts = {}) {
   const st = state.story;
-  if (!st || !st.data || st.loading || st.saving || st.remote || state.view !== 'story' || state.page !== 'project' || st.pid !== state.pid) return;
+  if (!st || !st.data || st.loading || st.saving || st.remote || (!opts.anyView && state.view !== 'story') || state.page !== 'project' || st.pid !== state.pid) return;
   if (document.visibilityState !== 'visible') return;
   const r = await api.story.check(st.pid).catch(() => null);
   if (!r || !r.changed || state.story !== st || st.saving) return;
   const typing = $('.story') && $('.story').contains(document.activeElement) && /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName);
-  if (!st.dirty && !typing) return storyReload('The story was updated from another PC.');
+  if (!st.dirty && !typing) return storyReload('The story was updated somewhere else.');
   if (r.hash === st.dismissedHash) return;
   clearTimeout(st.timer);
   st.remote = { hash: r.hash };
@@ -145,7 +145,7 @@ function storyBanner() {
   if (!st || !st.remote) return null;
   return h('div', { class: 'gdd-remote story-remote', role: 'alert' },
     h('div', { style: 'flex:1' }, h('strong', null, 'This file has been updated.'), ' ',
-      st.dirty ? 'A newer version of the story was saved on another PC while you were editing. Your changes here aren\'t saved yet.' : 'A newer version of the story was saved on another PC.'),
+      st.dirty ? 'A newer version of the story was saved (on another PC or by Claude) while you were editing. Your changes here aren\'t saved yet.' : 'A newer version of the story was saved on another PC or by Claude.'),
     h('button', { class: 'btn small primary', title: 'Show the newer version. Your unsaved changes here are discarded.', onclick: () => storyReload('Showing the newer version.') }, 'Use newer version'),
     h('button', { class: 'btn small', title: 'Save the version in this window over the newer one.', onclick: () => {
       st.remote = null;
