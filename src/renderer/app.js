@@ -1351,7 +1351,7 @@ async function manualToolDialog(existing) {
   }
 }
 
-const VIEWS = [['overview', 'Overview'], ['mywork', 'My work'], ['design', 'Design Doc'], ['story', 'Story'], ['achievements', 'Achievements'], ['assets', 'Assets'], ['tools', 'Tools'], ['credits', 'Credits & Licenses'], ['activity', 'Activity'], ['settings', 'Project settings']];
+const VIEWS = [['overview', 'Overview'], ['mywork', 'My work'], ['design', 'Design Doc'], ['story', 'Story'], ['achievements', 'Achievements'], ['assets', 'Assets'], ['tools', 'Tools'], ['builds', 'Build Watch'], ['credits', 'Credits & Licenses'], ['activity', 'Activity'], ['settings', 'Project settings']];
 
 function renderMain() {
   const main = $('#main');
@@ -1377,12 +1377,13 @@ function renderMain() {
     h('div', { class: 'spacer' }),
     h('button', { class: 'btn', onclick: () => guard(() => api.shell.reveal(state.pid, '.')) }, 'Open folder'),
     h('button', { class: 'btn', disabled: state.scanning, onclick: () => rescan() }, state.scanning ? 'Scanning…' : 'Rescan'));
+  if (state.view === 'builds' && !isUnrealProject()) state.view = 'overview';
   const openMine = myOpenWork().length + mySections().length;
-  const tabs = h('div', { class: 'tabs' }, VIEWS.map(([k, label]) =>
+  const tabs = h('div', { class: 'tabs' }, VIEWS.filter(([k]) => k !== 'builds' || isUnrealProject()).map(([k, label]) =>
     h('button', { class: 'tab' + (state.view === k ? ' active' : ''), onclick: () => { flushGdd(); flushStory(); flushAchievements(); state.view = k; render(); } }, label,
       k === 'mywork' && openMine ? h('span', { class: 'tab-count', title: `${openMine} open asset${openMine === 1 ? '' : 's'} assigned to you` }, openMine) : null)));
   const content = h('div', { class: 'content' + (['design', 'story', 'achievements'].includes(state.view) ? ' content-gdd' : '') });
-  const view = { overview: viewOverview, mywork: viewMyWork, design: viewDesign, story: viewStory, achievements: viewAchievements, assets: viewAssets, tools: viewTools, credits: viewCredits, activity: viewActivity, settings: viewSettings }[state.view];
+  const view = { overview: viewOverview, mywork: viewMyWork, design: viewDesign, story: viewStory, achievements: viewAchievements, assets: viewAssets, tools: viewTools, builds: viewBuildWatch, credits: viewCredits, activity: viewActivity, settings: viewSettings }[state.view];
   content.append(...[].concat(view()).filter((n) => n != null && n !== false)); // append(null) would print "null"
   const prevScroll = main.querySelector('.content') && state.view === main.dataset.view ? main.querySelector('.content').scrollTop : 0;
   main.dataset.view = state.view;

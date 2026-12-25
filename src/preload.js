@@ -57,6 +57,9 @@ contextBridge.exposeInMainWorld('vg', {
     save: (id, data, opts) => call('achievements:save', id, data, opts),
     check: (id) => call('achievements:check', id),
   },
+  buildwatch: {
+    get: (id) => call('buildwatch:get', id),
+  },
   external: {
     upsert: (id, item, opts) => call('external:upsert', id, item, opts),
     remove: (id, extId) => call('external:remove', id, extId),

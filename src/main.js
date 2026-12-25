@@ -120,6 +120,8 @@ const { Updater } = require('./updater');
 const obsidian = require('./obsidian');
 const golemLib = require('./golem');
 const gddCopy = require('./gddcopy');
+const { BuildWatch } = require('./buildwatch');
+const buildWatch = new BuildWatch();
 
 // ---------------------------------------------- design doc Markdown copy
 // Inside the project folder the path is kept with the project (relative, so
@@ -472,6 +474,7 @@ const handlers = {
     return !!(st && st.isDirectory());
   },
   'projects:engine': (id) => projectEngine(id).then((e) => e && e.info),
+  'buildwatch:get': (id) => buildWatch.get(store.rootOf(id)),
   // Open the project in GOLEM (GodotHub) with its documented CLI: `godothub open <path>`.
   // A project GOLEM doesn't list yet is added (--add), which GOLEM itself does.
   'projects:openInGolem': async (id) => {
@@ -941,6 +944,7 @@ if (process.platform === 'win32') app.setAppUserModelId(installer.AUMID);
 // Let saves finish (at most 5 s) before quitting, so no file is left half written.
 let quitWaited = false;
 app.on('will-quit', (e) => {
+  buildWatch.stop();
   if (quitWaited || !inflight.size) return;
   e.preventDefault();
   quitWaited = true;
