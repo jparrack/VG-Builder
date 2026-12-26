@@ -7,6 +7,7 @@ A Windows desktop app that tracks the **assets** and the **tools** used in your 
 ## Features
 
 - **Projects**: point the app at a game project folder. Files are indexed in place and never moved, modified or uploaded.
+- **Moved project folders**: if you move or rename a project's folder, or its drive letter changes (E: to G:), the project shows **Project folder not found**. If it's now at the same path on another drive, VG Builder finds it and offers **Use this folder**. Otherwise, **Choose new location…** relinks it. The project keeps its notes, tags and history. Adding the moved folder again through **+** also relinks it rather than making a copy. **Project settings > Change folder…** does the same on purpose.
 - **Design Doc tab**: write the game design document (GDD) section by section.
   - Start from a full GDD template, a one-page template or a blank document.
   - Sections can be added, renamed, reordered and deleted.

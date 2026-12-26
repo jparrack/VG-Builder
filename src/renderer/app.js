@@ -1366,9 +1366,7 @@ function renderMain() {
   }
   const proj = state.projects.find((p) => p.id === state.pid);
   if (!state.meta) {
-    main.replaceChildren(h('div', { class: 'empty' }, proj && !proj.available
-      ? [h('h2', null, 'Project folder unavailable'), h('p', null, proj.root), h('p', null, proj.error || ''), h('button', { class: 'btn danger', onclick: () => removeProject(proj.id) }, 'Remove from list')]
-      : 'Loading…'));
+    main.replaceChildren(proj && !proj.available ? unavailableScreen(proj) : h('div', { class: 'empty' }, 'Loading…'));
     return;
   }
   const topbar = h('div', { class: 'topbar' },
@@ -2468,6 +2466,7 @@ function viewSettings() {
     h('div', { class: 'panel' },
       h('h3', null, 'Storage'),
       h('dl', { class: 'kv' }, h('dt', null, 'Folder'), h('dd', null, proj ? proj.root : ''), h('dt', null, 'Metadata'), h('dd', { class: 'mono' }, '.vgbuilder/project.json')),
+      h('div', { class: 'row', style: 'margin:8px 0' }, h('button', { class: 'btn', style: 'flex:none', title: 'Use after moving the project folder, or when its drive letter changes', onclick: () => chooseNewFolder(state.pid) }, 'Change folder…')),
       h('p', { class: 'muted' }, 'Notes, tags, licenses and tools are stored in the project folder, so they can be committed to version control and shared with the team. Files themselves are never moved or modified.')),
     h('div', { class: 'panel' },
       h('h3', null, 'Remove project'),
@@ -2533,6 +2532,54 @@ function gddCopyPanel() {
         state.meta = await api.projects.get(pid);
         renderMain();
       } }, 'Stop copying') : null));
+}
+
+// A project whose folder can't be found: it may have moved (another drive,
+// another folder) or its drive may just be disconnected.
+function unavailableScreen(proj) {
+  const found = h('div', { class: 'moved-found' });
+  const choose = h('button', { class: 'btn primary', onclick: () => chooseNewFolder(proj.id) }, 'Choose new location…');
+  const el = h('div', { class: 'empty moved' },
+    h('h2', null, 'Project folder not found'),
+    h('p', { class: 'mono' }, proj.root),
+    h('p', { class: 'muted' }, 'If you moved or renamed the folder, or its drive letter changed, choose where it is now. Your notes, tags and history come with it. If the drive is just disconnected, reconnect it and click Try again.'),
+    found,
+    h('div', { class: 'moved-actions' },
+      choose,
+      h('button', { class: 'btn', onclick: async () => { await refreshProjects(); openProject(proj.id); } }, 'Try again'),
+      h('button', { class: 'btn danger', onclick: () => removeProject(proj.id) }, 'Remove from list')));
+  api.projects.findMoved(proj.id).then((dir) => {
+    if (!dir || state.pid !== proj.id) return;
+    choose.classList.remove('primary');
+    found.replaceChildren(h('div', { class: 'panel' },
+      h('p', null, 'Found it at ', h('span', { class: 'mono' }, dir), ', with this project\'s data.'),
+      h('button', { class: 'btn primary', onclick: () => relocateProject(proj.id, dir) }, 'Use this folder')));
+  }).catch(() => {});
+  return el;
+}
+
+async function chooseNewFolder(id) {
+  const dir = await guard(() => api.pickFolder());
+  if (dir) await relocateProject(id, dir);
+}
+
+async function relocateProject(id, dir) {
+  const check = await guard(() => api.projects.checkFolder(id, dir));
+  if (!check) return;
+  let allowEmpty = false;
+  if (check.match === 'none') {
+    const shared = state.storage && state.storage.storage.mode === 'shared';
+    const msg = shared
+      ? `${dir} has no VG Builder data of its own. This project's data is in the shared folder, so nothing is lost. Use this folder?`
+      : `${dir} has no .vgbuilder folder, where this project's notes, tags and history are kept. If you moved the project without it, start fresh here, or restore from a backup in App settings. Use this folder anyway?`;
+    if (!(await confirmBox('No project data in this folder', msg, 'Use this folder'))) return;
+    allowEmpty = true;
+  }
+  const ok = await guard(() => api.projects.relocate(id, dir, { allowEmpty }));
+  if (!ok) return;
+  await refreshProjects();
+  await openProject(id);
+  toast(`Project folder is now ${dir}`);
 }
 
 async function removeProject(id) {

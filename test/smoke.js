@@ -222,6 +222,56 @@ const { scanProject, detectTools } = require('../src/scanner');
   assert.deepEqual(store3.config.prefs, { theme: 'system', zoom: 1.1, autoUpdate: false, userName: 'Sam', claudeWrite: true });
   assert.equal(store3.userName(), 'Sam');
 
+  // Moving a project folder: relink keeps the id, notes and history.
+  {
+    const mv = new Store(path.join(tmp, 'userdata-move'));
+    await mv.init();
+    const a = path.join(tmp, 'MoveA', 'Game');
+    fs.mkdirSync(path.join(a, 'Art'), { recursive: true });
+    fs.writeFileSync(path.join(a, 'Art', 'tree.png'), 'x');
+    const mid = await mv.addProject({ root: a, name: 'Mover' });
+    await mv.updateAssets(mid, ['Art/tree.png'], { status: 'final', addTags: ['forest'] });
+    const b = path.join(tmp, 'MoveB', 'Game');
+    fs.mkdirSync(path.dirname(b), { recursive: true });
+    fs.renameSync(a, b); // the user moves the folder
+    await assert.rejects(mv.getProject(mid), /not found/i);
+    assert.equal((await mv.listProjects()).find((p) => p.id === mid).available, false);
+    assert.equal(await mv.findMovedFolder(mid), null); // not a drive-letter move
+    assert.equal((await mv.folderMatch(mid, b)).match, 'same');
+    await mv.relocateProject(mid, b);
+    const moved = await mv.getProject(mid);
+    assert.equal(mv.rootOf(mid), path.resolve(b));
+    assert.equal(moved.assets['Art/tree.png'].status, 'final');
+    assert.deepEqual(moved.assets['Art/tree.png'].tags, ['forest']);
+    assert.ok(moved.activity.some((e) => /Project folder moved/.test(e.text)));
+    // The setting survives a restart.
+    const mv2 = new Store(path.join(tmp, 'userdata-move'));
+    await mv2.init();
+    assert.equal(mv2.rootOf(mid), path.resolve(b));
+    // Re-adding a moved folder through "Add project" relinks the same entry.
+    const c = path.join(tmp, 'MoveC', 'Game');
+    fs.mkdirSync(path.dirname(c), { recursive: true });
+    fs.renameSync(b, c);
+    assert.equal(await mv2.addProject({ root: c }), mid);
+    assert.equal(mv2.config.projects.length, 1);
+    assert.equal((await mv2.getProject(mid)).assets['Art/tree.png'].status, 'final');
+    // Refused: another project's folder, an empty folder without consent, a missing folder.
+    const other = path.join(tmp, 'OtherGame');
+    fs.mkdirSync(other);
+    const oid = await mv2.addProject({ root: other, name: 'Other' });
+    await assert.rejects(mv2.relocateProject(mid, other), /already another project/);
+    await mv2.removeProject(oid);
+    await assert.rejects(mv2.relocateProject(mid, other), /different project/);
+    const empty = path.join(tmp, 'EmptyGame');
+    fs.mkdirSync(empty);
+    await assert.rejects(mv2.relocateProject(mid, empty), /no VG Builder data/);
+    await assert.rejects(mv2.relocateProject(mid, path.join(tmp, 'nope')), /existing folder/);
+    // Change folder while the old one is still there: its data is copied over.
+    await mv2.relocateProject(mid, empty, { allowEmpty: true });
+    assert.ok(fs.existsSync(path.join(empty, '.vgbuilder', 'project.json')));
+    assert.equal((await mv2.getProject(mid)).assets['Art/tree.png'].status, 'final');
+  }
+
   fs.rmSync(tmp, { recursive: true, force: true });
   console.log('smoke test passed');
 })().catch((e) => {

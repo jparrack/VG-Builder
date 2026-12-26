@@ -641,6 +641,11 @@ class Store extends EventEmitter {
   }
 
   async getProject(id) {
+    // A folder moved or a drive unplugged while the app runs: don't serve the cache.
+    if (this.cache.has(id) && !fs.existsSync(this.rootOf(id))) {
+      this.cache.delete(id);
+      throw new Error(`Folder not found: ${this.rootOf(id)}`);
+    }
     const shared = this.isShared() && (await this.isOnline());
     if (this.cache.has(id) && (!shared || this.cacheSig.get(id) === (await this.sharedSig(id)))) return this.cache.get(id);
     return this.loadProject(id);
@@ -802,6 +807,12 @@ class Store extends EventEmitter {
     if (!st || !st.isDirectory()) throw new Error('Choose an existing folder.');
     if (this.config.projects.some((p) => samePath(p.root, root))) throw new Error('That folder is already a project.');
     const existing = await readJson(metaPath(root), null);
+    // The folder of a project already on the list, moved: relink it rather
+    // than adding a copy with a new id.
+    if (!linkId && existing && existing.id) {
+      const moved = this.config.projects.find((p) => p.id === existing.id && !fs.existsSync(p.root));
+      if (moved) return this.relocateProject(moved.id, root);
+    }
     let id;
     let note;
     let seed;
@@ -841,6 +852,66 @@ class Store extends EventEmitter {
       await this.mutate(id, (m) => this.log(m, note), seed);
     }
     await this.saveConfig();
+    return id;
+  }
+
+  // What a folder is to project `id`: 'same' (holds this project's data),
+  // 'other' (another project's data), 'none' (no VG Builder data), or
+  // 'missing' (not an existing folder).
+  async folderMatch(id, root) {
+    const st = await fsp.stat(root).catch(() => null);
+    if (!st || !st.isDirectory()) return { match: 'missing' };
+    const meta = await readJson(metaPath(root), null);
+    if (!meta || typeof meta !== 'object') return { match: 'none' };
+    return meta.id === id ? { match: 'same' } : { match: 'other', name: str(meta.name, 200) || path.basename(root) };
+  }
+
+  // A project whose folder has moved: look for the same path on the other
+  // drive letters (E:\Games\X -> G:\Games\X) that holds this project's data.
+  async findMovedFolder(id) {
+    const old = this.rootOf(id);
+    if (fs.existsSync(old)) return null;
+    const m = /^([a-z]):(\\.*)$/i.exec(path.resolve(old));
+    if (!m) return null;
+    const hits = [];
+    for (let c = 67; c <= 90; c++) { // C: to Z:
+      const letter = String.fromCharCode(c);
+      if (letter.toLowerCase() === m[1].toLowerCase()) continue;
+      const cand = `${letter}:${m[2]}`;
+      const r = await withTimeout(this.folderMatch(id, cand), 2000).catch(() => null);
+      if (r && r.match === 'same') hits.push(cand);
+    }
+    return hits.length === 1 ? hits[0] : null; // two copies: let the user choose
+  }
+
+  // Point project `id` at a new folder (it was moved or the drive letter
+  // changed). Asset metadata uses paths inside the folder, so it carries over.
+  async relocateProject(id, root, { allowEmpty = false } = {}) {
+    const p = this.config.projects.find((x) => x.id === id);
+    if (!p) throw new Error('Unknown project.');
+    root = path.resolve(str(root, 1000));
+    if (samePath(p.root, root)) return id;
+    const clash = this.config.projects.find((x) => x.id !== id && samePath(x.root, root));
+    if (clash) throw new Error('That folder is already another project in VG Builder.');
+    const r = await this.folderMatch(id, root);
+    if (r.match === 'missing') throw new Error('Choose an existing folder.');
+    if (r.match === 'other') throw new Error(`That folder holds a different project ("${r.name}"). Choose the folder this project moved to.`);
+    if (r.match === 'none' && !allowEmpty) {
+      const err = new Error('That folder has no VG Builder data for this project.');
+      err.code = 'NO_DATA';
+      throw err;
+    }
+    const from = p.root;
+    // Shared mode keeps the data in the shared folder; locally it lives in the
+    // old folder, so bring a copy along if the new one has none.
+    if (r.match === 'none' && !this.isShared()) {
+      const oldData = path.join(from, META_DIR);
+      if (fs.existsSync(oldData)) await fsp.cp(oldData, path.join(root, META_DIR), { recursive: true, errorOnExist: false, force: false });
+    }
+    p.root = root;
+    this.cache.delete(id);
+    await this.saveConfig();
+    await this.mutate(id, (m) => this.log(m, `Project folder moved: ${from} → ${root}`)).catch(() => {});
     return id;
   }
 

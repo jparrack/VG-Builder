@@ -319,7 +319,19 @@ const handlers = {
     return list;
   },
   'projects:get': (id) => store.getProject(id),
-  'projects:add': (info) => store.addProject(info),
+  'projects:add': async (info) => {
+    const id = await store.addProject(info);
+    unwatch(id); // a moved project re-added: watch its new folder
+    scanCache.delete(id);
+    return id;
+  },
+  'projects:findMoved': (id) => store.findMovedFolder(id),
+  'projects:checkFolder': (id, root) => store.folderMatch(id, String(root || '')),
+  'projects:relocate': async (id, root, opts) => {
+    unwatch(id);
+    scanCache.delete(id);
+    return store.relocateProject(id, root, opts || {});
+  },
   'projects:update': (id, patch) => store.updateProjectInfo(id, patch),
   'projects:remove': (id) => {
     unwatch(id);
