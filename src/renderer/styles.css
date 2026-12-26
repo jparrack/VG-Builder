@@ -750,6 +750,15 @@ textarea.ach-unlock { min-height: 90px; }
 .bw-list { list-style: none; margin: 0 0 16px; padding: 0; }
 .bw-row { display: grid; grid-template-columns: 20px 48px 1fr auto; gap: 8px; padding: 5px 4px; border-bottom: 1px solid var(--row-line); font-variant-numeric: tabular-nums; }
 .bw-start, .bw-time { color: var(--muted); }
+.bw-why { grid-column: 3 / -1; font-size: 12.5px; min-width: 0; }
+.bw-why ul { list-style: none; margin: 0 0 3px; padding: 0; color: var(--text); }
+.bw-why li { margin: 1px 0; overflow-wrap: anywhere; }
+.bw-row.again .bw-why ul { color: var(--muted); }
+.bw-log { margin: 8px 0 6px; }
+.bw-log .actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.bw-log p { margin: 0 0 4px; }
+.bw-log pre { margin: 0 0 8px; padding: 8px 10px; max-height: 280px; overflow: auto; background: var(--well); border: 1px solid var(--line); border-radius: var(--r-s); font-size: 11.5px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
+.bw-log pre .bad { color: var(--bad); font-weight: 600; }
 .bw-row.pass .bw-mark { color: var(--ok); }
 .bw-row.fail .bw-mark, .bw-row.fail .bw-name, .bw-row.fail .bw-time { color: var(--bad); }
 .bw-row.now .bw-mark { color: var(--accent); }

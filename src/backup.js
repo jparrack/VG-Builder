@@ -5,17 +5,35 @@
 // themselves (art, audio, code) are not copied.
 //
 // Layout: <dir>/VG Builder Backups/<PC name>/<YYYY-MM-DD_HH-MM-SS>/
-//   manifest.json  what is in the snapshot
+//   manifest.json  what is in the snapshot; written last, so a folder without
+//                  one is unfinished and is never offered for restoring
 //   app.json       settings, project list, tool library (not the PC scan cache)
 //   projects/<id>/project.json, gdd.json
 
 const fs = require('node:fs');
 const fsp = fs.promises;
 const path = require('node:path');
-const { readText, readJson, writeTextAtomic, writeJsonAtomic, fileStamp, pcName, withTimeout } = require('./store');
+const { readText, readJson, fileStamp, pcName, withTimeout } = require('./store');
 
 const BACKUP_DIR = 'VG Builder Backups';
 const SNAPSHOT_RE = /^\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}(-\d+)?$/;
+
+// Dropbox, OneDrive and antivirus hold new files and folders for a moment.
+// So nothing here is renamed into place (a folder being synced can't be), and
+// a write that meets a lock is tried again for a few seconds.
+const LOCKED = ['EPERM', 'EBUSY', 'EACCES'];
+async function writeNew(file, text) {
+  await fsp.mkdir(path.dirname(file), { recursive: true });
+  for (let i = 0; ; i++) {
+    try {
+      return await fsp.writeFile(file, text, 'utf8');
+    } catch (e) {
+      if (i >= 8 || !LOCKED.includes(e.code)) throw e;
+      await new Promise((r) => setTimeout(r, 100 * (i + 1)));
+    }
+  }
+}
+const remove = (p) => fsp.rm(p, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
 
 const backupRoot = (dir) => path.join(dir, BACKUP_DIR);
 
@@ -27,12 +45,24 @@ async function createBackup(store, { reason = 'manual', appVersion = '' } = {}) 
   const pcDir = path.join(backupRoot(dir), pcName());
   let name = fileStamp();
   for (let i = 2; fs.existsSync(path.join(pcDir, name)); i++) name = `${fileStamp()}-${i}`;
-  const tmp = path.join(pcDir, name + '.partial');
-  await fsp.mkdir(tmp, { recursive: true });
+  const out = path.join(pcDir, name);
+  await fsp.mkdir(out, { recursive: true });
+  try {
+    const manifest = await writeSnapshot(store, out, { reason, appVersion });
+    // Tidying up can wait for next time; the backup is made.
+    await prune(pcDir, store.config.backup.keep).catch(() => {});
+    return { path: out, manifest };
+  } catch (e) {
+    await remove(out).catch(() => {});
+    if (LOCKED.includes(e.code)) throw new Error('Another program, such as Dropbox, OneDrive or antivirus, is holding the backup folder. VG Builder will try again after your next change, or use "Back up now".');
+    throw e;
+  }
+}
 
+async function writeSnapshot(store, out, { reason, appVersion }) {
   const app = { ...store.config };
   delete app.installed; // the scan of this PC is rebuilt by "Scan this PC"
-  await writeJsonAtomic(path.join(tmp, 'app.json'), app);
+  await writeNew(path.join(out, 'app.json'), JSON.stringify(app, null, 2));
 
   const projects = [];
   for (const p of store.config.projects) {
@@ -46,17 +76,17 @@ async function createBackup(store, { reason = 'manual', appVersion = '' } = {}) 
       try {
         entry.name = JSON.parse(project).name || entry.name;
       } catch { /* keep folder name */ }
-      await writeTextAtomic(path.join(tmp, 'projects', p.id, 'project.json'), project);
+      await writeNew(path.join(out, 'projects', p.id, 'project.json'), project);
       if (gdd != null) {
-        await writeTextAtomic(path.join(tmp, 'projects', p.id, 'gdd.json'), gdd);
+        await writeNew(path.join(out, 'projects', p.id, 'gdd.json'), gdd);
         entry.hasGdd = true;
       }
       if (story != null) {
-        await writeTextAtomic(path.join(tmp, 'projects', p.id, 'story.json'), story);
+        await writeNew(path.join(out, 'projects', p.id, 'story.json'), story);
         entry.hasStory = true;
       }
       if (achievements != null) {
-        await writeTextAtomic(path.join(tmp, 'projects', p.id, 'achievements.json'), achievements);
+        await writeNew(path.join(out, 'projects', p.id, 'achievements.json'), achievements);
         entry.hasAchievements = true;
       }
     } catch (e) {
@@ -65,21 +95,25 @@ async function createBackup(store, { reason = 'manual', appVersion = '' } = {}) 
     projects.push(entry);
   }
   const manifest = { app: 'VG Builder', version: appVersion, pc: pcName(), createdAt: new Date().toISOString(), reason, projects };
-  await writeJsonAtomic(path.join(tmp, 'manifest.json'), manifest);
-  await fsp.rename(tmp, path.join(pcDir, name));
-  await prune(pcDir, store.config.backup.keep);
-  return { path: path.join(pcDir, name), manifest };
+  await writeNew(path.join(out, 'manifest.json'), JSON.stringify(manifest, null, 2));
+  return manifest;
 }
 
-// Keep the newest `keep` snapshots of this PC; drop abandoned partial ones.
+// Keep the newest `keep` finished snapshots of this PC; drop unfinished ones
+// after an hour ("….partial" is what versions before 0.11.2 called them).
 async function prune(pcDir, keep) {
-  const names = await fsp.readdir(pcDir).catch(() => []);
-  const done = names.filter((n) => SNAPSHOT_RE.test(n)).sort();
-  for (const n of done.slice(0, Math.max(0, done.length - keep))) await fsp.rm(path.join(pcDir, n), { recursive: true, force: true });
-  for (const n of names.filter((x) => x.endsWith('.partial'))) {
-    const full = path.join(pcDir, n);
-    const st = await fsp.stat(full).catch(() => null);
-    if (st && Date.now() - st.mtimeMs > 3600e3) await fsp.rm(full, { recursive: true, force: true });
+  const names = await fsp.readdir(pcDir);
+  const done = [];
+  const unfinished = names.filter((n) => n.endsWith('.partial') && SNAPSHOT_RE.test(n.slice(0, -8)));
+  for (const n of names.filter((x) => SNAPSHOT_RE.test(x))) {
+    const files = await fsp.readdir(path.join(pcDir, n)).catch(() => null);
+    if (files) (files.includes('manifest.json') ? done : unfinished).push(n);
+  }
+  done.sort();
+  for (const n of done.slice(0, Math.max(0, done.length - keep))) await remove(path.join(pcDir, n));
+  for (const n of unfinished) {
+    const st = await fsp.stat(path.join(pcDir, n)).catch(() => null);
+    if (st && Date.now() - st.mtimeMs > 3600e3) await remove(path.join(pcDir, n));
   }
 }
 

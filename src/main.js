@@ -475,6 +475,14 @@ const handlers = {
   },
   'projects:engine': (id) => projectEngine(id).then((e) => e && e.info),
   'buildwatch:get': (id) => buildWatch.get(store.rootOf(id)),
+  'buildwatch:details': (id, test) => buildWatch.details(store.rootOf(id), String(test || '')),
+  'buildwatch:openLog': async (id, test, reveal) => {
+    const { file } = buildWatch.details(store.rootOf(id), String(test || ''));
+    if (!file) throw new Error('That log is gone.');
+    if (reveal) return shell.showItemInFolder(file);
+    const err = await shell.openPath(file);
+    if (err) throw new Error(err);
+  },
   // Open the project in GOLEM (GodotHub) with its documented CLI: `godothub open <path>`.
   // A project GOLEM doesn't list yet is added (--add), which GOLEM itself does.
   'projects:openInGolem': async (id) => {

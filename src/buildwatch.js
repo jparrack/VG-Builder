@@ -21,6 +21,7 @@ const { spawn } = require('node:child_process');
 const LOOK_MS = 2500; // between two looks at the running programs
 const IDLE_MS = 15000; // stop looking when nobody has asked for this long
 const KEEP = 12; // times kept for each thing
+const LOG_MAX = 4 * 1024 * 1024; // read at most this much of a game's log, from the end
 
 const BUILD_LOG = path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'), 'UnrealBuildTool', 'Log.txt');
 
@@ -71,13 +72,75 @@ function label(key, names = {}) {
   return { title, what: what || '' };
 }
 
+// ---------------------------------------------------------------- why a test failed
+/** A log line without its time stamp and category: { text, cat, level }. */
+function logLine(line) {
+  const m = /^(?:\[[\d.:-]+\]\[\s*\d+\])?(?:(\w+): )?(?:(Display|Warning|Error|Fatal|Log): )?(.*)$/.exec(line.trimEnd());
+  return { cat: m[1] || '', level: m[2] || '', text: m[3].trim() };
+}
+/** One check of a test: "XTest: PASS  what", "XTest: FAIL: what" or "XTest: what: ok / FAILED". */
+function checkLine(line) {
+  const m = /\b\w*Test: (?:(PASS|FAIL)(?:ED)?\b[:\s]+(.+)|(.+): (ok|FAILED))\s*$/.exec(line);
+  if (!m) return null;
+  return m[1] ? { ok: m[1] === 'PASS', what: m[2].trim() } : { ok: m[4] === 'ok', what: m[3].trim() };
+}
+/** What a game's log says about its test. at: the number of the line where it first went wrong, or -1. */
+function readChecks(text) {
+  const out = { fails: [], passes: 0, lastPass: '', done: false, crash: '', at: -1 };
+  const lines = text.split('\n');
+  lines.forEach((line, i) => {
+    const c = checkLine(line);
+    if (c && c.ok) { out.passes++; out.lastPass = c.what; return; }
+    if (c) { if (!out.fails.includes(c.what)) out.fails.push(c.what); if (out.at < 0) out.at = i; return; }
+    if (/\b\w*Test: done\b/.test(line)) out.done = true;
+    if (out.crash) return;
+    const bad = /(Assertion failed: .+?)(?: \[File:(.*?)\] \[Line: (\d+)\].*)?$|Fatal error: \[File:(.*?)\] \[Line: (\d+)\]/.exec(line.trimEnd());
+    if (!bad) return;
+    // A fatal error says what happened on the next line with any words.
+    const said = bad[1] || lines.slice(i + 1, i + 6).map((l) => logLine(l).text).find((t) => t && !/^(Unhandled Exception|\[Callstack\]|===|Windows GetLastError)/.test(t)) || 'a fatal error';
+    const file = bad[2] || bad[4];
+    out.crash = said + (file ? ` (${file.split(/[\\/]/).pop()}, line ${bad[3] || bad[5]})` : '');
+    if (out.at < 0) out.at = i;
+  });
+  return out;
+}
+/** In words, why a test didn't pass. r: { code, pass, fail, said } from the results, if any. c: from readChecks, or null without a log. */
+function reasons(r, c) {
+  const why = [];
+  if (c && c.crash) why.push(`The game crashed: ${c.crash}`);
+  why.push(...(c && c.fails.length ? c.fails : (r && r.said) || []));
+  if (r && r.code === 124) {
+    const last = c && c.lastPass ? `. The last check that passed: ${c.lastPass}` : c ? ', before any check was made' : '';
+    why.push(`Stopped at its time limit${last}`);
+  }
+  if (!why.length && r) {
+    if (r.fail) why.push(`${r.fail} check${r.fail === 1 ? '' : 's'} failed`);
+    else if (r.code) why.push(`The game closed with error code ${r.code}`);
+    else if (!r.pass) why.push('It finished without making a single check');
+  }
+  if (!c) why.push('Its log is gone, so there is no more to show');
+  return why;
+}
+/** The game's own words around the place where it went wrong, without the engine's chatter. */
+function excerpt(text, at) {
+  const lines = text.split('\n');
+  const end = at < 0 ? lines.length : at + 1;
+  const own = (l) => { const p = logLine(l); return p.text && (p.cat === 'LogTemp' || /^(Error|Fatal|Warning)$/.test(p.level)) && !/^\[Callstack\].*UnknownFunction/.test(p.text); };
+  // Logs are in universal time; show this PC's.
+  const clock = (l) => { const m = /^\[(\d{4})\.(\d\d)\.(\d\d)-(\d\d)\.(\d\d)\.(\d\d)/.exec(l); return m ? `${new Date(Date.UTC(m[1], m[2] - 1, m[3], m[4], m[5], m[6])).toTimeString().slice(0, 8)}  ` : ''; };
+  const show = (l, i) => ({ text: clock(l) + logLine(l).text.slice(0, 400), bad: i === at || (checkLine(l) || { ok: true }).ok === false });
+  const pick = (from, to) => { const out = []; for (let i = from; i < to; i++) if (own(lines[i])) out.push(show(lines[i], i)); return out; };
+  return at < 0 ? pick(0, end).slice(-15) : [...pick(Math.max(0, at - 2000), end).slice(-13), ...pick(end, Math.min(lines.length, end + 500)).slice(0, 6)];
+}
+const logArg = (cmd) => { const m = /"-abslog=([^"]+)"|-abslog=(?:"([^"]+)"|([^\s"]+))/i.exec(cmd); return m ? m[1] || m[2] || m[3] : ''; };
+
 // ---------------------------------------------------------------- what is running
 const norm = (s) => String(s).replace(/\\/g, '/').toLowerCase();
 /** The one thing that is running for the project now. procs: [{ id, name, start (ms), cmd }] */
 function findWork(procs, root, names = {}) {
   const inside = norm(root).replace(/\/+$/, '') + '/';
   const mine = procs.filter((p) => p.cmd && norm(p.cmd).includes(inside));
-  const work = (p, kind, key, title, what) => ({ id: p.id, start: p.start, kind, key, title, what });
+  const work = (p, kind, key, title, what) => ({ id: p.id, start: p.start, kind, key, title, what, log: logArg(p.cmd) });
   // With a -Mode, UnrealBuildTool only answers a question, as it does whenever the engine starts: that is no build.
   const build = mine.find((p) => /UnrealBuildTool/i.test(p.cmd) && !/-Mode=/i.test(p.cmd));
   if (build) return work(build, 'build', 'build', 'Building the game', 'Turning the latest code into the game');
@@ -125,10 +188,16 @@ function buildProgress(log) {
 }
 
 // ---------------------------------------------------------------- a run of tests
-/** Lines "== <id> exit <code> | pass <n> fail <n>", one for each finished test. */
+/** Lines "== <id> exit <code> | pass <n> fail <n>", one for each finished test; failed checks may follow it. */
 function parseResults(text) {
   const done = {};
-  for (const m of text.matchAll(/^== (\S+) exit (\d+)(?:.*?pass (\d+) fail (\d+))?/gm)) done[m[1]] = { code: +m[2], pass: +(m[3] || 0), fail: m[4] === undefined ? null : +m[4] };
+  let r = null;
+  for (const line of text.split(/\r?\n/)) {
+    const m = /^== (\S+) exit (\d+)(?:.*?pass (\d+) fail (\d+))?/.exec(line);
+    if (m) r = done[m[1]] = { code: +m[2], pass: +(m[3] || 0), fail: m[4] === undefined ? null : +m[4], said: [] };
+    else if (/^(==|--)/.test(line)) r = null;
+    else if (r) { const c = checkLine(line); if (c && !c.ok) r.said.push(c.what); }
+  }
   return done;
 }
 function queueRows(queue, results, now, names, times = () => ({ start: null, seconds: 0 })) {
@@ -167,6 +236,7 @@ class BuildWatch {
     this.seenAt = 0;
     this.projects = new Map(); // root -> { last, lastSeen, finished, times }
     this.error = '';
+    this.logs = new Map(); // log file -> { sig, checks }, so a log is read once
   }
 
   start() {
@@ -239,12 +309,49 @@ class BuildWatch {
         p.finished = { title: 'Build', ok, seconds };
       } else if (was.kind !== 'open') {
         const row = this.queue(root, null).rows.find((r) => r.key === was.key && r.state !== 'wait');
-        if (!row || row.state === 'pass') this.addTime(root, was.key, seconds);
-        p.finished = { title: was.title, ok: row ? row.state === 'pass' : null, seconds };
+        // Its own log knows best; a row in the list may be about an earlier run.
+        const c = was.kind === 'test' ? this.checks(was.log) : null;
+        const ok = c && (c.crash || c.fails.length) ? false : c && c.done && c.passes ? true : row ? row.state === 'pass' : null;
+        if (ok !== false) this.addTime(root, was.key, seconds);
+        const why = ok === false ? (c && (c.crash || c.fails.length) ? reasons(null, c) : (row && row.why) || []) : [];
+        p.finished = { title: was.title, ok, seconds, why, log: c ? was.log : '' };
       }
     }
     p.last = now;
     p.lastSeen = Date.now();
+  }
+  /** What a log says, or null when it isn't there. Only .log files are ever read or opened. */
+  checks(file) {
+    if (!file || !/\.log$/i.test(file)) return null;
+    let st;
+    try { st = fs.statSync(file); } catch { return null; }
+    const sig = `${st.mtimeMs}|${st.size}`;
+    const had = this.logs.get(file);
+    if (had && had.sig === sig) return had.checks;
+    if (this.logs.size > 300) this.logs.clear();
+    const checks = readChecks(readPart(file, { tail: LOG_MAX }));
+    this.logs.set(file, { sig, checks });
+    return checks;
+  }
+  /** The log of a finished test. Unreal renames the last run's log to "<id>-backup-<time>.log" when it starts
+   *  again, so the newest one may be about a later run than the results: take the last one written before them. */
+  logOf(q, id) {
+    if (!q.logs || !q.results || /[\\/]/.test(id)) return '';
+    const dir = path.join(q.logs, `u_${id}`);
+    try {
+      const until = fs.statSync(q.results).mtimeMs + 5000;
+      const all = fs.readdirSync(dir).filter((f) => f === `${id}.log` || (f.startsWith(`${id}-backup-`) && f.endsWith('.log')))
+        .map((f) => ({ file: path.join(dir, f), at: fs.statSync(path.join(dir, f)).mtimeMs })).sort((a, b) => b.at - a.at);
+      return (all.find((l) => l.at <= until) || { file: '' }).file;
+    } catch { return ''; }
+  }
+  /** The log behind a row (its id) or behind the last finished test (''), with the lines where it went wrong. */
+  details(root, id) {
+    const p = this.projects.get(root);
+    const q = readJson(path.join(this.dir(root), 'queue.json'));
+    const file = id ? (q && Array.isArray(q.items) && q.items.some((i) => i.id === id) ? this.logOf(q, id) : '') : (p && p.finished && p.finished.log) || '';
+    const c = this.checks(file);
+    return c ? { file, lines: excerpt(readPart(file, { tail: LOG_MAX }), c.at) } : { file: '', lines: [] };
   }
   queue(root, now) {
     const file = path.join(this.dir(root), 'queue.json');
@@ -253,11 +360,12 @@ class BuildWatch {
     const p = this.projects.get(root);
     const results = q.results ? parseResults(readPart(q.results)) : {};
     const times = (id) => {
-      const k = `${q.results}|${id}`;
-      if (!p.times.has(k)) p.times.set(k, q.logs ? logTimes(path.join(q.logs, `u_${id}`, `${id}.log`)) : { start: null, seconds: 0 });
-      return p.times.get(k);
+      const log = this.logOf(q, id);
+      if (!p.times.has(log)) p.times.set(log, log ? logTimes(log) : { start: null, seconds: 0 });
+      return p.times.get(log);
     };
     const rows = queueRows(q, results, now, this.names(root), times);
+    for (const r of rows) if (r.state === 'fail' || r.state === 'again') r.why = reasons(results[r.id], this.checks(this.logOf(q, r.id)));
     const over = !rows.some((r) => r.state === 'wait' || r.state === 'now');
     if (over && Date.now() - fs.statSync(file).mtimeMs > 12 * 3600e3) return { rows: [] }; // yesterday's
     return { title: q.title || 'Tests', rows };
@@ -304,4 +412,4 @@ class BuildWatch {
   }
 }
 
-module.exports = { BuildWatch, testKey, label, findWork, usual, logTimes, buildProgress, parseResults, queueRows };
+module.exports = { BuildWatch, testKey, label, findWork, usual, logTimes, buildProgress, parseResults, queueRows, checkLine, readChecks, reasons, excerpt };

@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { BuildWatch, testKey, label, findWork, usual, logTimes, buildProgress, parseResults, queueRows } = require('../src/buildwatch');
+const { BuildWatch, testKey, label, findWork, usual, logTimes, buildProgress, parseResults, queueRows, checkLine, readChecks, reasons, excerpt } = require('../src/buildwatch');
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'vgb-bw-'));
 const root = path.join(tmp, 'My Game');
@@ -53,6 +53,32 @@ assert.equal(rows[1].late, true);
 assert.equal(rows[4].start, 7);
 assert.match(rows[6].title, /, again$/);
 
+// Why a test failed
+assert.deepEqual(results.c.said, [], 'only a test\'s own check lines count');
+const stamp = (s) => `[2026.12.25-20.38.${s}:012][  6]`;
+assert.deepEqual(checkLine(`${stamp('01')}LogTemp: Display: OperaTest: FAIL  the briefing hangs a uniform`), { ok: false, what: 'the briefing hangs a uniform' });
+assert.deepEqual(checkLine('LogTemp: Display: SideTest: FAIL: The Delivery begins\r'), { ok: false, what: 'The Delivery begins' });
+assert.deepEqual(checkLine('LogTemp: Display: BarPeopleTest: they sit down: FAILED'), { ok: false, what: 'they sit down' });
+assert.deepEqual(checkLine('LogTemp: Display: BarPeopleTest: they sit down: ok'), { ok: true, what: 'they sit down' });
+assert.equal(checkLine('LogTemp: Display: OperaTest: done, 1 failed'), null, 'the closing line is no check');
+const failLog = [`${stamp('01')}LogTemp: Display: OperaTest: PASS  it begins`, `${stamp('02')}LogSlate: Display: loading a font`, `${stamp('03')}LogTemp: Display: OperaTest: FAIL  the uniform is there`, `${stamp('04')}LogTemp: Display: OperaTest: FAIL  the uniform is there`, `${stamp('05')}LogTemp: Display: OperaTest: FAIL  he puts it on`, `${stamp('06')}LogTemp: Display: OperaTest: done, 2 failed`].join('\r\n');
+const fc = readChecks(failLog);
+assert.deepEqual([fc.fails, fc.passes, fc.lastPass, fc.done, fc.at], [['the uniform is there', 'he puts it on'], 1, 'it begins', true, 2]);
+assert.deepEqual(reasons({ code: 0, pass: 1, fail: 3, said: [] }, fc), ['the uniform is there', 'he puts it on']);
+const ex = excerpt(failLog, fc.at);
+assert.equal(ex[1].text, `${new Date(Date.UTC(2026, 11, 25, 20, 38, 3)).toTimeString().slice(0, 8)}  OperaTest: FAIL  the uniform is there`);
+assert.ok(ex[1].bad && !ex[0].bad && !ex.some((l) => /font/.test(l.text)), 'the engine\'s chatter is left out');
+const crash = readChecks(`${stamp('01')}LogTemp: Display: ATest: PASS  a\n${stamp('02')}LogWindows: Error: Fatal error: [File:D:\\build\\D3D12Util.cpp] [Line: 815] \n${stamp('02')}LogWindows: Error: Out of video memory\n${stamp('02')}LogWindows: Error: [Callstack] 0x1 X.dll!UnknownFunction []`);
+assert.deepEqual(reasons({ code: 3, pass: 1, fail: 0, said: [] }, crash), ['The game crashed: Out of video memory (D3D12Util.cpp, line 815)']);
+assert.equal(readChecks('LogWindows: Error: Assertion failed: Index >= 0 [File:E:\\G\\Array.h] [Line: 7] \n').crash, 'Assertion failed: Index >= 0 (Array.h, line 7)');
+const calm = readChecks(`${stamp('01')}LogTemp: Display: ATest: PASS  the door opens`);
+assert.deepEqual(reasons({ code: 124, pass: 1, fail: 0, said: [] }, calm), ['Stopped at its time limit. The last check that passed: the door opens']);
+assert.deepEqual(reasons({ code: 0, pass: 0, fail: 0, said: [] }, readChecks('')), ['It finished without making a single check']);
+assert.deepEqual(parseResults('== a exit 0 | pass 1 fail 1 | x\nATest: FAIL  the door\n-- b: 2 readings\nBTest: FAIL  not of a\n').a.said, ['the door']);
+assert.match(reasons({ code: 0, pass: 1, fail: 1, said: ['the door'] }, null).join(' | '), /^the door \| Its log is gone/);
+assert.equal(findWork([{ ...game, cmd: `${game.cmd} "-abslog=C:\\my logs\\x.log"` }], root).log, 'C:\\my logs\\x.log');
+assert.equal(findWork([{ ...game, cmd: `${game.cmd} -abslog=C:/logs/x.log -unattended` }], root).log, 'C:/logs/x.log');
+
 // The whole view, and a time kept when a test ends
 (async () => {
   const bw = new BuildWatch({ buildLog: path.join(tmp, 'Log.txt') });
@@ -82,6 +108,29 @@ assert.match(rows[6].title, /, again$/);
   const kept = JSON.parse(fs.readFileSync(path.join(root, 'Saved', 'BuildWatch', 'history-app.json'), 'utf8'));
   assert.ok(Math.abs(kept['operatest|Opera'][0] - 90) < 2);
   assert.match(fs.readFileSync(path.join(root, 'Saved', 'BuildWatch', 'history.json'), 'utf8'), /\[100\]/, "the window's own file is left alone");
+
+  // A failed test in the list: the log of that run, not of a later one
+  const logs = path.join(tmp, 'logs');
+  w(path.join(logs, 'u_a', 'a.log'), `${stamp('01')}LogTemp: Display: OperaTest: PASS  a later run`);
+  w(path.join(logs, 'u_a', 'a-backup-2026.12.25-20.39.31.log'), failLog);
+  w(path.join(root, 'Saved', 'BuildWatch', 'queue.json'), { title: 'Nightly', results: path.join(tmp, 'results.txt'), logs, items: items.slice(0, 1) });
+  w(path.join(tmp, 'results.txt'), '== a exit 0 | pass 1 fail 3\n');
+  const s = Date.now() / 1000;
+  fs.utimesSync(path.join(logs, 'u_a', 'a-backup-2026.12.25-20.39.31.log'), s - 100, s - 100);
+  fs.utimesSync(path.join(tmp, 'results.txt'), s - 90, s - 90);
+  v = bw.get(root);
+  assert.deepEqual(v.rows[0].why, ['the uniform is there', 'he puts it on']);
+  const det = bw.details(root, 'a');
+  assert.match(det.file, /backup/);
+  assert.ok(det.lines.some((l) => l.bad));
+  assert.equal(bw.details(root, '..\\..\\x').file, '', 'only tests in the list');
+  // A test run on its own: judged by its own log
+  bw.look(JSON.stringify([{ ...game, start: Date.now() - 50000, cmd: `${game.cmd} -abslog=${path.join(logs, 'u_a', 'a-backup-2026.12.25-20.39.31.log')}` }]));
+  bw.look('[]');
+  v = bw.get(root);
+  assert.deepEqual([v.finished.ok, v.finished.why[0]], [false, 'the uniform is there']);
+  assert.ok(bw.details(root, '').lines.length);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(root, 'Saved', 'BuildWatch', 'history-app.json'), 'utf8'))['operatest|Opera'].length, 1, 'a failed run is not timed');
 
   if (process.platform === 'win32') { // one real look at this PC
     const real = new BuildWatch();

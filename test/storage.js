@@ -205,6 +205,35 @@ const backup = require('../src/backup');
   assert.ok(list.some((b) => b.reason === 'before restore'), 'safety backup taken');
   await assert.rejects(backup.restoreBackup(pcA, path.join(tmp, 'evil'), { projects: [] }), /Not a backup/);
 
+  // --- A synced folder (Dropbox): new folders can't be renamed, and new files are locked for a moment.
+  const fsp = fs.promises;
+  const real = { rename: fsp.rename, writeFile: fsp.writeFile };
+  const busy = (p) => Object.assign(new Error(`EBUSY: resource busy or locked, '${p}'`), { code: 'EBUSY' });
+  const inBackups = (p) => String(p).startsWith(bdir);
+  const tried = new Set();
+  let stuck = false;
+  fsp.rename = async (a, b) => { if (inBackups(a)) throw busy(a); return real.rename(a, b); };
+  fsp.writeFile = async (p, ...rest) => { if (inBackups(p) && (stuck || !tried.has(p))) { tried.add(p); throw busy(p); } return real.writeFile(p, ...rest); };
+  const pcDir = path.dirname(good.path);
+  const old = path.join(pcDir, '2026-01-01_10-00-00.partial');
+  fs.mkdirSync(old);
+  fs.utimesSync(old, 1000, 1000);
+  try {
+    const synced = await backup.createBackup(pcA);
+    assert.ok(fs.existsSync(path.join(synced.path, 'manifest.json')) && fs.existsSync(path.join(synced.path, 'projects', id, 'story.json')), 'backed up in spite of the locks');
+    assert.ok((await backup.listBackups(bdir)).some((b) => b.path === synced.path));
+    assert.ok(!fs.existsSync(old), 'an old unfinished backup is tidied away');
+    stuck = true;
+    const before = fs.readdirSync(pcDir).length;
+    await assert.rejects(backup.createBackup(pcA), /Another program, such as Dropbox/);
+    assert.equal(fs.readdirSync(pcDir).length, before, 'nothing half-made is left behind');
+  } finally {
+    Object.assign(fsp, real);
+  }
+  fs.mkdirSync(path.join(pcDir, '2099-01-01_10-00-00'));
+  assert.ok(!(await backup.listBackups(bdir)).some((b) => /2099/.test(b.path)), 'a backup without its manifest is not offered');
+  fs.rmSync(path.join(pcDir, '2099-01-01_10-00-00'), { recursive: true });
+
   // --- Restore onto a fresh PC: the project is attached to a chosen folder.
   const pcC = new Store(dir('pcC', 'userdata'));
   await pcC.init();

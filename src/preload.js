@@ -59,6 +59,8 @@ contextBridge.exposeInMainWorld('vg', {
   },
   buildwatch: {
     get: (id) => call('buildwatch:get', id),
+    details: (id, test) => call('buildwatch:details', id, test),
+    openLog: (id, test, reveal) => call('buildwatch:openLog', id, test, reveal),
   },
   external: {
     upsert: (id, item, opts) => call('external:upsert', id, item, opts),
