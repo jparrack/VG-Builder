@@ -206,20 +206,20 @@ const { scanProject, detectTools } = require('../src/scanner');
   assert.equal((await store2.getProject(id2)).name, 'My Game');
 
   // App preferences: defaults, validation, persistence.
-  assert.deepEqual(store2.config.prefs, { theme: 'dark', zoom: 1, autoUpdate: true, userName: '', claudeWrite: true });
+  assert.deepEqual(store2.config.prefs, { theme: 'dark', zoom: 1, autoUpdate: true, userName: '', claudeWrite: true, explorerMenu: true });
   await store2.setPrefs({ theme: 'light', zoom: 1.25 });
   await store2.setPrefs({ theme: 'neon', zoom: 7 }); // invalid values are ignored
-  assert.deepEqual(store2.config.prefs, { theme: 'light', zoom: 1.25, autoUpdate: true, userName: '', claudeWrite: true });
+  assert.deepEqual(store2.config.prefs, { theme: 'light', zoom: 1.25, autoUpdate: true, userName: '', claudeWrite: true, explorerMenu: true });
   await store2.setPrefs({ zoom: 0.9 }); // a partial patch keeps the other settings
-  assert.deepEqual(store2.config.prefs, { theme: 'light', zoom: 0.9, autoUpdate: true, userName: '', claudeWrite: true });
+  assert.deepEqual(store2.config.prefs, { theme: 'light', zoom: 0.9, autoUpdate: true, userName: '', claudeWrite: true, explorerMenu: true });
   await store2.setPrefs({ autoUpdate: 'yes' }); // not a boolean: ignored
   assert.equal(store2.config.prefs.autoUpdate, true);
   await store2.setPrefs({ userName: `  ${'x'.repeat(80)}  ` }); // trimmed, capped at 60
   assert.equal(store2.config.prefs.userName.length, 60);
-  await store2.setPrefs({ theme: 'system', zoom: 1.1, autoUpdate: false, userName: 'Sam', claudeWrite: true });
+  await store2.setPrefs({ theme: 'system', zoom: 1.1, autoUpdate: false, userName: 'Sam', claudeWrite: true, explorerMenu: true });
   const store3 = new Store(path.join(tmp, 'userdata2'));
   await store3.init();
-  assert.deepEqual(store3.config.prefs, { theme: 'system', zoom: 1.1, autoUpdate: false, userName: 'Sam', claudeWrite: true });
+  assert.deepEqual(store3.config.prefs, { theme: 'system', zoom: 1.1, autoUpdate: false, userName: 'Sam', claudeWrite: true, explorerMenu: true });
   assert.equal(store3.userName(), 'Sam');
 
   // Moving a project folder: relink keeps the id, notes and history.
@@ -236,7 +236,7 @@ const { scanProject, detectTools } = require('../src/scanner');
     fs.renameSync(a, b); // the user moves the folder
     await assert.rejects(mv.getProject(mid), /not found/i);
     assert.equal((await mv.listProjects()).find((p) => p.id === mid).available, false);
-    assert.equal(await mv.findMovedFolder(mid), null); // not a drive-letter move
+    assert.deepEqual(await mv.findMovedFolder(mid), [path.resolve(b)]); // found beside the old parent folder
     assert.equal((await mv.folderMatch(mid, b)).match, 'same');
     await mv.relocateProject(mid, b);
     const moved = await mv.getProject(mid);
@@ -270,6 +270,45 @@ const { scanProject, detectTools } = require('../src/scanner');
     await mv2.relocateProject(mid, empty, { allowEmpty: true });
     assert.ok(fs.existsSync(path.join(empty, '.vgbuilder', 'project.json')));
     assert.equal((await mv2.getProject(mid)).assets['Art/tree.png'].status, 'final');
+  }
+
+  // Conflict copies: list, compare, restore (keeping the current one), delete.
+  {
+    const cs = new Store(path.join(tmp, 'userdata-conflicts'));
+    await cs.init();
+    const root = path.join(tmp, 'ConflictGame');
+    fs.mkdirSync(root);
+    const cid = await cs.addProject({ root, name: 'Conflicts' });
+    await cs.getGdd(cid);
+    await cs.saveGdd(cid, { title: 'Doc', sections: [{ title: 'Pitch', body: 'Current pitch' }, { title: 'Combat', body: 'Swords' }] });
+    assert.deepEqual(await cs.listConflicts(cid), []);
+    const name = 'gdd.conflict-OTHER-PC-2026-12-20_10-00-00.json';
+    fs.writeFileSync(path.join(root, '.vgbuilder', name), JSON.stringify({ title: 'Doc', sections: [{ title: 'Pitch', body: 'Older pitch' }, { title: 'Story', body: 'Once' }] }));
+    fs.writeFileSync(path.join(root, '.vgbuilder', 'notes.conflict-X-2026-12-20_10-00-00.json'), '{}'); // not a known file: ignored
+    const list = await cs.listConflicts(cid);
+    assert.equal(list.length, 1);
+    assert.equal(list[0].kind, 'gdd');
+    assert.equal(list[0].pc, 'OTHER-PC'); // PC names may contain dashes
+    const cmp = await cs.compareConflict(cid, name);
+    assert.equal(cmp.same, false);
+    assert.ok(cmp.changed.includes('Only in the copy: Story'));
+    assert.ok(cmp.changed.includes('Only in the current version: Combat'));
+    assert.ok(cmp.changed.includes('Different text: Pitch'));
+    await assert.rejects(cs.restoreConflict(cid, '../project.json'), /Not a conflict copy/);
+    await assert.rejects(cs.compareConflict(cid, 'gdd.conflict-NOPE-2026-12-20_10-00-00.json'), /no longer there/);
+    await cs.restoreConflict(cid, name);
+    const now = await cs.getGdd(cid);
+    assert.equal(now.sections[0].body, 'Older pitch');
+    const after = await cs.listConflicts(cid);
+    assert.equal(after.length, 1, 'the replaced version is kept as a new copy');
+    assert.notEqual(after[0].name, name);
+    assert.ok(fs.readFileSync(after[0].file, 'utf8').includes('Current pitch'));
+    // Saving after a restore is not mistaken for a clash.
+    const saved = await cs.saveGdd(cid, { ...now, sections: [...now.sections, { title: 'New', body: 'x' }] });
+    assert.ok(!saved.conflict);
+    assert.ok((await cs.getProject(cid)).activity.some((e) => /Restored the design doc from a conflict copy made on OTHER-PC/.test(e.text)));
+    await cs.deleteConflict(cid, after[0].name);
+    assert.deepEqual(await cs.listConflicts(cid), []);
   }
 
   fs.rmSync(tmp, { recursive: true, force: true });

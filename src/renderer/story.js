@@ -306,7 +306,7 @@ function viewStory() {
   const d = st.data;
   const nav = h('div', { class: 'row story-nav' },
     h('div', { class: 'seg', role: 'tablist', 'aria-label': 'Story Builder' }, Object.entries(STORY_PARTS).map(([k, label]) =>
-      h('button', { class: 'btn small' + (st.sub === k ? ' primary' : ''), role: 'tab', 'aria-selected': String(st.sub === k), onclick: () => { st.sub = k; setUiPref('storyPart', k); renderMain(); } }, label,
+      h('button', { class: 'btn small' + (st.sub === k ? ' current' : ''), role: 'tab', 'aria-selected': String(st.sub === k), onclick: () => { st.sub = k; setUiPref('storyPart', k); renderMain(); } }, label,
         h('span', { class: 'story-nav-count' }, { bible: d.entries.length, outline: d.outline.length, timeline: d.timeline.length, dialogue: d.graphs.length }[k] || '')))),
     h('div', { style: 'flex:1' }),
     h('button', { class: 'btn small', title: 'Story bible, outline and timeline as a Markdown file', onclick: async () => {

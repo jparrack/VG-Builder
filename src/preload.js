@@ -30,6 +30,13 @@ contextBridge.exposeInMainWorld('vg', {
     restore: (id, snap, note) => call('assets:restore', id, snap, note),
     relink: (id, from, to) => call('assets:relink', id, from, to),
   },
+  conflicts: {
+    list: (id) => call('conflicts:list', id),
+    compare: (id, name) => call('conflicts:compare', id, name),
+    restore: (id, name) => call('conflicts:restore', id, name),
+    delete: (id, name) => call('conflicts:delete', id, name),
+    reveal: (id, name) => call('conflicts:reveal', id, name),
+  },
   fields: {
     set: (id, defs) => call('fields:set', id, defs),
     adoptAssignee: (id, fieldId) => call('fields:adoptAssignee', id, fieldId),

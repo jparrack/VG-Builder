@@ -954,6 +954,15 @@ function appSettingsDialog() {
         segmented('theme', [['system', 'System'], ['dark', 'Dark'], ['light', 'Light']])),
       pref('Interface size', 'Scales text and controls across the whole app.',
         segmented('zoom', [[0.9, '90%'], [1, '100%'], [1.1, '110%'], [1.25, '125%']])),
+      h('div', { class: 'pref-group' }, 'Windows'),
+      h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: !state.prefs || state.prefs.explorerMenu !== false, onchange: async (e) => {
+        const saved = await guard(() => api.prefs.set({ explorerMenu: e.target.checked }));
+        if (saved) { state.prefs = saved; toast(saved.explorerMenu ? '"Edit with VG Builder" is back in Explorer\'s right-click menu.' : '"Edit with VG Builder" is no longer in Explorer\'s right-click menu.'); }
+        else e.target.checked = !e.target.checked;
+      } }), 'Show "Edit with VG Builder" when you right-click a folder, gdd.json or a Markdown note in Explorer'),
+      h('p', { class: 'pref-hint' }, state.appInfo && state.appInfo.installed
+        ? 'On Windows 11 it\'s under "Show more options". Updates keep your choice.'
+        : 'This applies to the installed copy of VG Builder. Your choice is used when you install it.'),
       updatesBox,
       claudeSection(),
       dataBox),
@@ -1807,7 +1816,7 @@ function viewAssets() {
           h('div', { class: 'meta' }, statusTag(m), h('span', { class: 'nowrap' }, it.kind === 'file' ? fmtSize(it.size) : (CATEGORIES[it.category] || CATEGORIES.other).short), (m.tags || []).length ? h('span', { class: 'ellipsis' }, (m.tags || []).map((t) => '#' + t).join(' ')) : null)));
     }));
   } else {
-    body = h('table', { class: 'list' },
+    body = h('table', { class: 'list asset-list' },
       h('thead', null, h('tr', null, ['Name', 'Folder', 'Type', 'Status', 'Assigned to', 'Origin', 'Tags', ...fieldDefs().map((f) => f.name), 'Size', 'Modified'].map((c) => h('th', null, c)))),
       h('tbody', { onkeydown: (e) => onAssetKey(e, items) }, shown.map((it) => {
         const m = itemMetaOf(it);
@@ -2507,6 +2516,7 @@ function viewSettings() {
       } }, 'Save')),
     fieldsPanel()),
   h('div', { class: 'settings-col' },
+    conflictsPanel(),
     gddCopyPanel(),
     h('div', { class: 'panel' },
       h('h3', null, 'Storage'),
@@ -2519,6 +2529,61 @@ function viewSettings() {
       h('h3', null, 'Remove project'),
       h('p', { class: 'muted' }, 'Removes the project from this list. Files and the .vgbuilder folder stay on disk; add the folder again to restore everything.'),
       h('button', { class: 'btn danger', onclick: () => removeProject(state.pid) }, 'Remove from VG Builder'))));
+}
+
+// ---- conflict copies: kept when two places changed the same file
+// state.conflicts[pid] = list from the main process (undefined = not loaded).
+state.conflicts = {};
+function loadConflicts(pid) {
+  return api.conflicts.list(pid).then((list) => {
+    state.conflicts[pid] = list;
+    if (state.pid === pid && state.page === 'project' && state.view === 'settings') renderMain();
+  }).catch(() => {});
+}
+function conflictsPanel() {
+  const pid = state.pid;
+  const list = state.conflicts[pid];
+  if (list === undefined) loadConflicts(pid);
+  if (!list || !list.length) {
+    return h('div', { class: 'panel' }, h('h3', null, 'Conflict copies'),
+      h('p', { class: 'muted', style: 'margin:0' }, list ? 'None. When a file is changed in two places at once, the version that lost is kept here.' : 'Checking…'));
+  }
+  return h('div', { class: 'panel conflicts' },
+    h('h3', null, `Conflict copies (${list.length})`),
+    h('p', { class: 'muted' }, 'A file was changed in two places at once, such as two PCs, or the app and an "Edit with VG Builder" window. The other version was kept here. Compare it with the current one, restore it, or delete it.'),
+    list.map((c) => h('div', { class: 'conflict-row' },
+      h('div', { class: 'conflict-what' },
+        h('div', null, CONFLICT_LABELS[c.kind] || c.kind),
+        h('div', { class: 'muted', title: c.name }, `From ${c.pc}, ${fmtWhen(c.at)}`)),
+      h('button', { class: 'btn small', onclick: () => compareConflict(c) }, 'Compare…'),
+      h('button', { class: 'btn small', title: 'Show in folder', onclick: () => guard(() => api.conflicts.reveal(pid, c.name)) }, 'Show'),
+      h('button', { class: 'btn small danger', onclick: async () => {
+        if (!(await confirmBox('Delete conflict copy', `Delete this copy of ${(CONFLICT_LABELS[c.kind] || '').toLowerCase()} from ${c.pc}? The current version isn't changed.`, 'Delete'))) return;
+        if ((await guard(() => api.conflicts.delete(pid, c.name))) !== undefined) { toast('Conflict copy deleted'); loadConflicts(pid); }
+      } }, 'Delete'))));
+}
+const CONFLICT_LABELS = { project: 'Project data (notes, tags, licenses)', gdd: 'The design doc', story: 'The story', achievements: 'The achievements list' };
+async function compareConflict(c) {
+  const pid = state.pid;
+  const r = await guard(() => api.conflicts.compare(pid, c.name));
+  if (!r) return;
+  const col = (title, lines) => h('div', { class: 'compare-col' }, h('h4', null, title), h('ul', null, lines.map((l) => h('li', null, l))));
+  const body = h('div', null,
+    r.same ? h('p', null, 'This copy is the same as the current version, so you can delete it.') : null,
+    h('div', { class: 'compare-cols' }, col(`This copy, from ${c.pc}`, r.copy), col('Current version', r.current)),
+    r.changed && r.changed.length ? h('div', null, h('h4', null, 'Sections that differ'), h('ul', null, r.changed.slice(0, 30).map((l) => h('li', null, l))),
+      r.changed.length > 30 ? h('p', { class: 'muted' }, `And ${r.changed.length - 30} more.`) : null) : null,
+    h('p', { class: 'muted' }, 'Restoring makes this copy the current version. The current version is kept as a new conflict copy, so you can switch back.'));
+  const go = await modal({ title: `Compare: ${CONFLICT_LABELS[c.kind] || c.kind}`, wide: true, body, actions: [
+    { label: 'Close', value: null },
+    { label: 'Restore this copy', primary: true, value: true }] });
+  if (!go) return;
+  if ((await guard(() => api.conflicts.restore(pid, c.name))) === undefined) return;
+  toast(`Restored ${(CONFLICT_LABELS[c.kind] || 'the file').replace(/^The /, 'the ')} from ${c.pc}'s copy`);
+  state.conflicts[pid] = undefined;
+  await openProject(pid); // reloads the design doc, story and achievements too
+  state.view = 'settings';
+  render();
 }
 
 // ---- design doc: always-up-to-date Markdown copy
@@ -2595,13 +2660,19 @@ function unavailableScreen(proj) {
       choose,
       h('button', { class: 'btn', onclick: async () => { await refreshProjects(); openProject(proj.id); } }, 'Try again'),
       h('button', { class: 'btn danger', onclick: () => removeProject(proj.id) }, 'Remove from list')));
-  api.projects.findMoved(proj.id).then((dir) => {
-    if (!dir || state.pid !== proj.id) return;
+  found.replaceChildren(h('p', { class: 'muted' }, 'Looking for it on your drives…'));
+  api.projects.findMoved(proj.id).then((dirs) => {
+    if (state.pid !== proj.id) return;
+    if (!dirs || !dirs.length) return found.replaceChildren(h('p', { class: 'muted' }, 'It wasn\'t found nearby. Choose where it is now.'));
     choose.classList.remove('primary');
     found.replaceChildren(h('div', { class: 'panel' },
-      h('p', null, 'Found it at ', h('span', { class: 'mono' }, dir), ', with this project\'s data.'),
-      h('button', { class: 'btn primary', onclick: () => relocateProject(proj.id, dir) }, 'Use this folder')));
-  }).catch(() => {});
+      dirs.length === 1
+        ? h('p', null, 'Found it at ', h('span', { class: 'mono' }, dirs[0]), ', with this project\'s data.')
+        : h('p', null, `Found ${dirs.length} folders with this project's data. Use the one you work in now:`),
+      dirs.slice(0, 6).map((dir) => h('div', { class: 'moved-hit' },
+        dirs.length > 1 ? h('span', { class: 'mono ellipsis' }, dir) : null,
+        h('button', { class: 'btn' + (dirs.length === 1 ? ' primary' : ''), onclick: () => relocateProject(proj.id, dir) }, 'Use this folder')))));
+  }).catch(() => found.replaceChildren());
   return el;
 }
 
@@ -3288,7 +3359,10 @@ api.onStorageStatus((s) => {
   renderSidebar();
   if (appSettingsDialog.redraw) appSettingsDialog.redraw();
 });
-api.onStorageNotice((text) => toast(text, true, 15000));
+api.onStorageNotice((text) => {
+  if (state.pid) state.conflicts[state.pid] = undefined; // a new copy may be listed
+  toast(text, true, 15000, /conflict/i.test(text) && state.pid ? { label: 'Review', onClick: () => { state.page = 'project'; switchView('settings'); } } : undefined);
+});
 api.onUpdateStatus((s) => {
   const wasAvailable = state.update && state.update.available;
   state.update = s;

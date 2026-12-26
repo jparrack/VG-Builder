@@ -19,6 +19,15 @@ const AUMID = 'app.vgbuilder.desktop';
 
 const installDir = () => path.join(process.env.LOCALAPPDATA || path.join(app.getPath('home'), 'AppData', 'Local'), 'Programs', APP_NAME);
 const installedExe = () => path.join(installDir(), EXE_NAME);
+// App settings > "Edit with VG Builder" in Explorer (default on).
+function explorerMenuWanted() {
+  try {
+    const c = JSON.parse(fs.readFileSync(path.join(app.getPath('userData'), 'config.json'), 'utf8'));
+    return !(c && c.prefs && c.prefs.explorerMenu === false);
+  } catch {
+    return true;
+  }
+}
 const installedIcon = () => shellMenu.iconFor(installedExe());
 const currentDir = () => path.dirname(process.execPath);
 const shortcutPaths = () => [
@@ -84,7 +93,9 @@ async function install() {
   await v('NoRepair', 'REG_DWORD', 1);
   await v('EstimatedSize', 'REG_DWORD', await dirSizeKB(dest));
   // Explorer's "Edit design doc with VG Builder" entries. Not worth failing the install over.
-  await shellMenu.register(exe).catch((e) => console.error('Explorer menu:', e.message));
+  // Skipped if it was turned off in App settings, so updates don't bring it back.
+  if (explorerMenuWanted()) await shellMenu.register(exe).catch((e) => console.error('Explorer menu:', e.message));
+  else await shellMenu.unregister();
   return exe;
 }
 
@@ -220,4 +231,4 @@ async function waitForExit(pid, timeoutMs) {
   await sleep(1500); // GPU/utility helpers exit just after the main process
 }
 
-module.exports = { handleStartup, isPortableBuild, isInstalledCopy, installDir, AUMID };
+module.exports = { handleStartup, isPortableBuild, isInstalledCopy, installDir, installedExe, AUMID };

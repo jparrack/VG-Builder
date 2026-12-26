@@ -803,3 +803,23 @@ textarea.ach-unlock { min-height: 90px; }
 .settings-col { min-width: 0; }
 .two-col { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
 .two-col > * { min-width: 0; }
+/* Assets List view: the Name column stays put while wide tables scroll
+   sideways. :where() keeps hover and selection colours winning. */
+table.asset-list :where(th:first-child, td:first-child) { position: sticky; left: -20px; z-index: 1; background: var(--bg); box-shadow: inset -1px 0 0 var(--line); }
+table.asset-list th:first-child { z-index: 2; }
+table.asset-list tr.selected td:first-child { box-shadow: inset 3px 0 0 var(--signal), inset -1px 0 0 var(--line); }
+/* Project settings: conflict copies */
+.conflict-row { display: flex; align-items: center; gap: 8px; padding: 8px 0; border-top: 1px solid var(--row-line); }
+.conflict-row .conflict-what { flex: 1; min-width: 0; }
+.conflict-row .btn { flex: none; }
+.compare-cols { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+.compare-col { background: var(--panel-2); border: 1px solid var(--line); border-radius: var(--r-m); padding: 10px 14px; }
+.compare-col h4 { margin: 0 0 6px; }
+.compare-col ul { margin: 0; padding-left: 18px; }
+.moved-hit { display: flex; align-items: center; gap: 10px; margin-top: 6px; }
+.moved-hit .mono { flex: 1; min-width: 0; }
+.moved-hit .btn { flex: none; }
+/* The fixed Name cell needs a solid base under the see-through selection
+   colour, or the columns scrolling beneath it show through. */
+table.asset-list tr.selected td:first-child { background: linear-gradient(var(--selected-row), var(--selected-row)), var(--bg); }
+table.asset-list tr.clickable:hover td:first-child { background: linear-gradient(var(--panel), var(--panel)), var(--bg); }

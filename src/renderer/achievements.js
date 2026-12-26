@@ -227,7 +227,7 @@ function viewAchievements() {
   const withProblems = items.filter((x) => problems.per.get(x.id).length).length;
 
   const head = h('div', { class: 'row story-nav ach-head' },
-    h('button', { class: 'btn small primary', onclick: add }, '+ Achievement'),
+    h('button', { class: 'btn small' + (items.length ? ' primary' : ''), onclick: add }, '+ Achievement'), // while empty, the big button is the main action
     h('span', { class: 'muted' }, plural(items.length, 'achievement')),
     sum.points ? h('span', { class: 'muted', title: 'Xbox base games have up to 1,000 points' }, `${sum.points.toLocaleString()} points`) : null,
     sum.grades.length ? h('span', { class: 'muted' }, sum.grades.map(([g, n]) => `${n} ${ACH_GRADES[g].toLowerCase()}`).join(' · ')) : null,

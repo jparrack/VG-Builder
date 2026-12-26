@@ -82,8 +82,8 @@ screen in both themes (December 2026 UX pass after 0.7.1), which fixed:
 
 Still open:
 
-- List view with several custom fields and the detail pane open scrolls
-  sideways; a sticky Name column would help.
+- ~~List view with several custom fields scrolls sideways.~~ Done in 0.11.5:
+  the Name column stays put.
 
 ## 5. Shared storage and backups: follow-ups
 
@@ -93,8 +93,9 @@ Still open:
   that window can leave Dropbox "conflicted copy" files. Detect and surface
   them, or document that a network share is better for working at the same
   time.
-- Conflict copies (`*.conflict-<PC>-<time>.json`) are only announced in a
-  notice. Add a way to list them and compare or restore one.
+- ~~Conflict copies are only announced in a notice.~~ Done in 0.11.5:
+  Project settings > Conflict copies lists them with Compare, Restore (keeps
+  the current version as a new copy) and Delete; the notice has "Review".
 - ~~The design doc doesn't refresh when another PC saves it.~~ Done in 0.4.0.
   While the Design Doc tab is open, the app checks every 15 s and when its
   window regains focus. With no unsaved edits it reloads; otherwise a banner
@@ -104,7 +105,8 @@ Still open:
   gdd.json, .md notes) opens a one-doc window. Saves now notice a newer
   version in every project, not only shared ones, and "This file has been
   updated" offers Use newer version / Keep my version in both windows.
-  Follow-ups: an App settings switch to turn the Explorer entries off; a
+  Follow-ups: ~~an App settings switch to turn the Explorer entries off~~
+  (done in 0.11.5, and updates keep the choice); a
   modern Windows 11 top-level menu entry needs a signed package, so it stays
   under "Show more options".
 - An unreachable network share can take up to 5 s to time out per check.

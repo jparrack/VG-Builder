@@ -326,6 +326,11 @@ const handlers = {
     return id;
   },
   'projects:findMoved': (id) => store.findMovedFolder(id),
+  'conflicts:list': (id) => store.listConflicts(id),
+  'conflicts:compare': (id, name) => store.compareConflict(id, name),
+  'conflicts:restore': (id, name) => store.restoreConflict(id, name),
+  'conflicts:delete': (id, name) => store.deleteConflict(id, name),
+  'conflicts:reveal': async (id, name) => shell.showItemInFolder((await store.conflictFile(id, name)).file),
   'projects:checkFolder': (id, root) => store.folderMatch(id, String(root || '')),
   'projects:relocate': async (id, root, opts) => {
     unwatch(id);
@@ -621,6 +626,12 @@ const handlers = {
     const prefs = await store.setPrefs(patch);
     applyPrefs();
     if (patch && patch.autoUpdate === true) updater.maybeCheck();
+    // Add or remove Explorer's "Edit with VG Builder" entries straight away.
+    if (patch && typeof patch.explorerMenu === 'boolean' && installer.isInstalledCopy()) {
+      const shellMenu = require('./shellmenu');
+      if (prefs.explorerMenu) await shellMenu.register(installer.installedExe());
+      else await shellMenu.unregister();
+    }
     return prefs;
   },
   'update:status': () => updater.status(),

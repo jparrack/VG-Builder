@@ -58,6 +58,9 @@ const metaPath = (root) => path.join(root, META_DIR, META_FILE);
 const DOC_KINDS = ['project', 'gdd', 'story', 'achievements'];
 const DOC_FILES = { gdd: 'gdd.json', story: 'story.json', achievements: 'achievements.json' }; // project: META_FILE
 const DOC_LABELS = { gdd: 'The design doc', story: 'The story', achievements: 'The achievements list' };
+// gdd.conflict-<PC>-<YYYY-MM-DD_HH-MM-SS>.json
+const CONFLICT_RE = /^(project|gdd|story|achievements)\.conflict-(.+)-(\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2})\.json$/;
+const CONFLICT_LABELS = { project: 'Project data', gdd: 'The design doc', story: 'The story', achievements: 'The achievements list' };
 const queueKey = (id, kind) => (kind === 'project' ? id : `${id}:${kind}`);
 const samePath = (a, b) => path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase();
 
@@ -216,6 +219,8 @@ function normalizePrefs(p, base = { theme: 'dark', zoom: 1, autoUpdate: true, us
     userName: typeof o.userName === 'string' ? o.userName.trim().slice(0, 60) : base.userName || '',
     // Claude (through the MCP server) may change projects, not only read them.
     claudeWrite: typeof o.claudeWrite === 'boolean' ? o.claudeWrite : base.claudeWrite !== false,
+    // "Edit with VG Builder" in Explorer's right-click menu (installed copies).
+    explorerMenu: typeof o.explorerMenu === 'boolean' ? o.explorerMenu : base.explorerMenu !== false,
   };
 }
 
@@ -855,6 +860,109 @@ class Store extends EventEmitter {
     return id;
   }
 
+  // ---- Conflict copies: kept when two places changed the same file. They
+  // sit beside the file, in the shared folder or in .vgbuilder.
+  async conflictDirs(id) {
+    const dirs = [path.join(this.rootOf(id), META_DIR)];
+    if (this.isShared() && (await this.isOnline())) dirs.unshift(path.dirname(this.sharedFile(id, 'project')));
+    return dirs;
+  }
+
+  async listConflicts(id) {
+    const out = [];
+    const seen = new Set();
+    for (const dir of await this.conflictDirs(id)) {
+      const names = await withTimeout(fsp.readdir(dir), 5000).catch(() => []);
+      for (const name of names) {
+        const m = CONFLICT_RE.exec(name);
+        if (!m || seen.has(name)) continue;
+        seen.add(name);
+        const file = path.join(dir, name);
+        const st = await fsp.stat(file).catch(() => null);
+        if (!st) continue;
+        out.push({ name, file, kind: m[1] === 'project' ? 'project' : m[1], pc: m[2], at: st.mtime.toISOString(), size: st.size });
+      }
+    }
+    return out.sort((a, b) => b.at.localeCompare(a.at));
+  }
+
+  // A conflict copy by name, checked to be one of this project's.
+  async conflictFile(id, name) {
+    const m = CONFLICT_RE.exec(str(name, 300));
+    if (!m || path.basename(name) !== name) throw new Error('Not a conflict copy.');
+    for (const dir of await this.conflictDirs(id)) {
+      const file = path.join(dir, name);
+      if (fs.existsSync(file)) return { file, kind: m[1] };
+    }
+    throw new Error('That conflict copy is no longer there.');
+  }
+
+  // What a version of a file holds, to compare a copy with the current one.
+  static summarize(kind, text) {
+    let d;
+    try { d = JSON.parse(text); } catch { return { ok: false, lines: ['This file could not be read.'] }; }
+    const n = (x) => (Array.isArray(x) ? x.length : x && typeof x === 'object' ? Object.keys(x).length : 0);
+    if (kind === 'project') {
+      const last = Array.isArray(d.activity) && d.activity[0];
+      return { ok: true, lines: [`${n(d.assets)} assets with details`, `${n(d.external)} external assets`, `${n(d.tools)} tools`,
+        last ? `Last change: ${str(last.text, 200)}${last.by ? ` (${str(last.by, 60)})` : ''}` : 'No activity'] };
+    }
+    if (kind === 'gdd') {
+      const secs = Array.isArray(d.sections) ? d.sections : [];
+      const words = secs.reduce((t, x) => t + String(x.body || '').split(/\s+/).filter(Boolean).length, 0);
+      return { ok: true, lines: [`${secs.length} sections, ${words.toLocaleString()} words`], sections: secs.map((x) => ({ title: str(x.title, 200) || 'Untitled section', body: String(x.body || '') })) };
+    }
+    if (kind === 'story') return { ok: true, lines: [`${n(d.entries)} story bible entries`, `${n(d.outline)} outline items`, `${n(d.timeline)} timeline events`, `${n(d.graphs)} dialogue and quest graphs`] };
+    return { ok: true, lines: [`${n(d.items || d.achievements)} achievements`] };
+  }
+
+  async compareConflict(id, name) {
+    const { file, kind } = await this.conflictFile(id, name);
+    const copy = await readText(file);
+    const current = await this.enqueue(queueKey(id, kind), () => this.readDoc(id, kind));
+    const a = Store.summarize(kind, copy);
+    const b = current == null ? { ok: false, lines: ['There is no current version.'] } : Store.summarize(kind, current);
+    let changed = null;
+    if (kind === 'gdd' && a.sections && b.sections) {
+      const cur = new Map(b.sections.map((x) => [x.title, x.body]));
+      const mine = new Set(a.sections.map((x) => x.title));
+      changed = [
+        ...a.sections.filter((x) => !cur.has(x.title)).map((x) => `Only in the copy: ${x.title}`),
+        ...b.sections.filter((x) => !mine.has(x.title)).map((x) => `Only in the current version: ${x.title}`),
+        ...a.sections.filter((x) => cur.has(x.title) && cur.get(x.title) !== x.body).map((x) => `Different text: ${x.title}`),
+      ];
+    }
+    return { kind, label: CONFLICT_LABELS[kind], copy: a.lines, current: b.lines, changed, same: current === copy };
+  }
+
+  // Make a conflict copy the current version. The current version is kept
+  // as a new conflict copy first, so this can be undone the same way.
+  async restoreConflict(id, name) {
+    const { file, kind } = await this.conflictFile(id, name);
+    const text = await readText(file);
+    try { JSON.parse(text); } catch { throw new Error('That copy could not be read, so it was not restored.'); }
+    await this.enqueue(queueKey(id, kind), async () => {
+      const current = await this.readDoc(id, kind);
+      if (current != null && current !== text) {
+        const target = this.isShared() && (await this.isOnline()) ? this.sharedFile(id, kind) : this.localFile(id, kind);
+        await writeTextAtomic(target.replace(/\.json$/, `.conflict-${pcName()}-${fileStamp()}.json`), current);
+      }
+      await this.writeDoc(id, kind, text);
+      if (kind === 'project') this.cache.delete(id);
+      else if (kind === 'gdd') this.gddBase.set(id, sha1(text));
+      else this.dataBase(kind).set(id, sha1(text));
+    });
+    await fsp.unlink(file).catch(() => {});
+    if (kind !== 'project') await this.mutate(id, (m) => this.log(m, `Restored ${CONFLICT_LABELS[kind].toLowerCase()} from a conflict copy made on ${CONFLICT_RE.exec(name)[2]}`)).catch(() => {});
+    else await this.mutate(id, (m) => this.log(m, `Restored project data from a conflict copy made on ${CONFLICT_RE.exec(name)[2]}`)).catch(() => {});
+    return kind;
+  }
+
+  async deleteConflict(id, name) {
+    const { file } = await this.conflictFile(id, name);
+    await fsp.unlink(file);
+  }
+
   // What a folder is to project `id`: 'same' (holds this project's data),
   // 'other' (another project's data), 'none' (no VG Builder data), or
   // 'missing' (not an existing folder).
@@ -866,22 +974,45 @@ class Store extends EventEmitter {
     return meta.id === id ? { match: 'same' } : { match: 'other', name: str(meta.name, 200) || path.basename(root) };
   }
 
-  // A project whose folder has moved: look for the same path on the other
-  // drive letters (E:\Games\X -> G:\Games\X) that holds this project's data.
+  // A project whose folder has moved: look for folders holding this project's
+  // data. Tried: the same path on other drive letters (E:\Games\X ->
+  // G:\Games\X), then a folder of the same name at the top of each drive or
+  // one level down (G:\Projects\X), beside or under the old parent, and in
+  // Documents and Desktop. Returns every match (the user picks if several).
   async findMovedFolder(id) {
-    const old = this.rootOf(id);
-    if (fs.existsSync(old)) return null;
-    const m = /^([a-z]):(\\.*)$/i.exec(path.resolve(old));
-    if (!m) return null;
+    const old = path.resolve(this.rootOf(id));
+    if (fs.existsSync(old)) return [];
+    const name = path.basename(old);
+    const cands = new Set();
+    const m = /^([a-z]):(\\.*)$/i.exec(old);
+    const drives = [];
+    for (let c = 67; c <= 90; c++) drives.push(String.fromCharCode(c) + ':\\'); // C: to Z:
+    if (m) for (const d of drives) if (d[0].toLowerCase() !== m[1].toLowerCase()) cands.add(d.slice(0, 2) + m[2]);
+    const subdirs = async (dir) => {
+      const ents = await withTimeout(fsp.readdir(dir, { withFileTypes: true }), 2000).catch(() => []);
+      return ents.filter((e) => e.isDirectory() && !/^(\$|System Volume Information$|Windows$|Program Files|ProgramData$|Recovery$|AppData$)/i.test(e.name)).map((e) => path.join(dir, e.name));
+    };
+    const near = async (dir) => {
+      cands.add(path.join(dir, name));
+      for (const sub of (await subdirs(dir)).slice(0, 200)) cands.add(path.join(sub, name));
+    };
+    const roots = drives.filter((d) => fs.existsSync(d));
+    const home = os.homedir();
+    await Promise.all([
+      ...roots.map((d) => near(d)),
+      near(path.dirname(old)),
+      near(path.dirname(path.dirname(old))),
+      ...['Documents', 'Desktop'].map((f) => near(path.join(home, f))),
+    ]);
+    cands.delete(old);
     const hits = [];
-    for (let c = 67; c <= 90; c++) { // C: to Z:
-      const letter = String.fromCharCode(c);
-      if (letter.toLowerCase() === m[1].toLowerCase()) continue;
-      const cand = `${letter}:${m[2]}`;
-      const r = await withTimeout(this.folderMatch(id, cand), 2000).catch(() => null);
-      if (r && r.match === 'same') hits.push(cand);
+    const list = [...cands];
+    for (let i = 0; i < list.length; i += 16) { // a few at a time: some drives may be slow
+      const batch = await Promise.all(list.slice(i, i + 16).map((c) => withTimeout(this.folderMatch(id, c), 2000).then((r) => (r.match === 'same' ? c : null), () => null)));
+      hits.push(...batch.filter(Boolean));
     }
-    return hits.length === 1 ? hits[0] : null; // two copies: let the user choose
+    const taken = new Set(this.config.projects.filter((p) => p.id !== id).map((p) => path.resolve(p.root).toLowerCase()));
+    return [...new Set(hits.map((h) => path.resolve(h)))].filter((h) => !taken.has(h.toLowerCase()));
   }
 
   // Point project `id` at a new folder (it was moved or the drive letter
