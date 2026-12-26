@@ -107,7 +107,6 @@ function updateStoryStatus() {
   const el = $('#story-status');
   if (el) el.textContent = storyStatusText();
 }
-const plural = (n, one, many) => `${n.toLocaleString()} ${n === 1 ? one : many || one + 's'}`;
 
 // ---- updated somewhere else (another PC with a shared folder, a restore…)
 async function storyCheckRemote(opts = {}) {
@@ -388,7 +387,7 @@ function viewBible(st, d) {
           h('button', { class: 'story-item' + (e.id === st.sel.bible ? ' active' : ''), role: 'option', 'aria-selected': String(e.id === st.sel.bible), 'data-eid': e.id, onclick: () => { st.sel.bible = e.id; renderMain(); } },
             h('span', { class: 'story-dot', style: `--dot:${STORY_TYPES[e.type].color}` }),
             h('span', { class: 'ellipsis story-item-name' }, entryName(e)),
-            e.assets.length ? h('span', { class: 'muted story-item-meta', title: `${e.assets.length} linked asset(s)` }, e.assets.length) : null)),
+            e.assets.length ? h('span', { class: 'muted story-item-meta', title: plural(e.assets.length, 'linked asset') }, e.assets.length) : null)),
       ])
       : h('div', { class: 'muted story-list-empty' }, d.entries.length ? 'Nothing matches.' : 'No entries yet.')),
   ];
@@ -398,7 +397,7 @@ function viewBible(st, d) {
       h('h2', null, 'The story bible'),
       h('p', { class: 'muted' }, 'Keep everyone and everything in your story in one place: who they are, how they connect, and the art, models and voice lines that bring them to life.'),
       h('div', { class: 'row', style: 'flex-wrap:wrap;gap:8px' }, Object.entries(STORY_TYPES).map(([k, t]) =>
-        h('button', { class: 'btn' + (k === 'character' ? ' primary' : ''), style: 'flex:none', onclick: () => add(k) }, `Add a ${t.one.toLowerCase()}`)))));
+        h('button', { class: 'btn' + (k === 'character' ? ' primary' : ''), style: 'flex:none', onclick: () => add(k) }, k === 'item' ? 'Add an item' : k === 'lore' ? 'Add lore' : `Add a ${t.one.toLowerCase()}`)))));
   }
   if (!sel) return storyPanes(list, h('div', { class: 'empty' }, 'Choose an entry.'));
   return storyPanes(list, entryEditor(st, d, sel));
@@ -572,7 +571,7 @@ function blockEditor(st, d, b, num, shift) {
         const i = o.indexOf(b);
         const end = blockEnd(o, i);
         const inner = end - i - 1;
-        if (!(await confirmBox(`Delete ${LEVELS[b.level].toLowerCase()}`, inner ? `Delete "${blockTitle(b)}" and the ${inner} chapter(s) and scene(s) inside it?` : `Delete "${blockTitle(b)}"?`, 'Delete'))) return;
+        if (!(await confirmBox(`Delete ${LEVELS[b.level].toLowerCase()}`, inner ? `Delete "${blockTitle(b)}" and the ${inner === 1 ? 'chapter or scene' : `${inner} chapters and scenes`} inside it?` : `Delete "${blockTitle(b)}"?`, 'Delete'))) return;
         const gone = new Set(o.splice(i, end - i).map((x) => x.id));
         for (const x of d.timeline) if (gone.has(x.scene)) x.scene = '';
         st.sel.outline = (o[i] || o[i - 1] || {}).id || null;
@@ -754,7 +753,7 @@ function viewDialogue(st, d) {
           const n = p.deadEnds.length + p.unreachable.length;
           return h('button', { class: 'story-item' + (x === g ? ' active' : ''), 'data-gid': x.id, onclick: () => { st.sel.graph = x.id; st.sel.node = null; st.sel.edge = null; renderMain(); } },
             h('span', { class: 'ellipsis story-item-name' }, x.name || 'Untitled'),
-            n ? h('span', { class: 'pill warn', title: `${n} problem(s): see the graph` }, n) : h('span', { class: 'muted story-item-meta' }, x.nodes.length));
+            n ? h('span', { class: 'pill warn', title: `${plural(n, 'problem')}: see the graph` }, n) : h('span', { class: 'muted story-item-meta' }, x.nodes.length));
         })])
       : h('div', { class: 'muted story-list-empty' }, 'No dialogue or quests yet.')),
   ];

@@ -24,6 +24,8 @@ function h(tag, attrs, ...children) {
   return el;
 }
 const $ = (s, el = document) => el.querySelector(s);
+// "1 file", "3 files", "1,200 files".
+const plural = (n, one, many = one + 's') => `${Number(n).toLocaleString()} ${n === 1 ? one : many}`;
 
 // action: optional { label, onClick } shown as a button in the notice. The
 // notice closes after the action, unless onClick returns false.

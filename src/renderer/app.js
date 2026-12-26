@@ -146,6 +146,7 @@ const uiPref = (key, fallback) => {
 };
 const setUiPref = (key, value) => { try { localStorage.setItem('vgb.' + key, JSON.stringify(value)); } catch { /* ignore */ } };
 state.assetSort = ASSET_SORTS[uiPref('assetSort', 'art')] ? uiPref('assetSort', 'art') : 'art';
+state.moreFilters = uiPref('moreFilters', false) === true;
 state.showNonArt = uiPref('showNonArt', false) === true;
 
 // Code/docs are hidden only in the plain view: any search or filter shows them.
@@ -624,7 +625,18 @@ function fmtWhen(t) {
   return d.getFullYear() === now.getFullYear() ? `${date} ${time}` : date;
 }
 
+// opts.compact: one line per entry (the Overview): who, what, then when.
 function activityRow(a, opts = {}) {
+  if (opts.compact) {
+    const who = a.by ? a.by : a.sys ? 'VG Builder' : null;
+    const full = (who ? who + ' ' : '') + a.text + (a.changes ? `: ${a.changes.map(fmtChange).join('; ')}` : '');
+    return h('div', { class: 'activity-line' },
+      h('span', { class: 'activity-what', title: full },
+        who ? h('span', { class: 'activity-who' + (a.by ? '' : ' muted') }, who) : null,
+        who ? ' ' : '', a.text,
+        a.changes ? h('span', { class: 'muted' }, `: ${a.changes.map(fmtChange).join('; ')}`) : null),
+      h('time', { title: fmtDate(a.at) }, fmtWhen(a.at)));
+  }
   return h('div', { class: 'activity-item' },
     h('div', { class: 'activity-meta' },
       a.by ? h('span', { class: 'activity-who' }, a.by)
@@ -735,7 +747,7 @@ function renderSidebar() {
         h('span', { class: 'sub' }, state.installedScanning ? '…' : state.installed ? state.installed.items.length : ''))),
     h('div', { class: 'side-foot' },
       h('span', { class: 'muted', style: 'flex:1' }, state.appInfo
-        ? `v${state.appInfo.version}` + (state.appInfo.installed ? ' · installed' : state.appInfo.portable ? ' · portable' : ' · dev')
+        ? `v${state.appInfo.version}` + (state.appInfo.installed ? '' : state.appInfo.portable ? ' · portable' : ' · dev')
         : ''),
       updateBadge(),
       storageBadge(),
@@ -985,7 +997,7 @@ function storageLine() {
   const s = state.storage;
   if (!s || s.storage.mode !== 'shared') return null;
   if (s.online === false) return h('div', { class: 'pref-status warn' }, `Can't reach the shared folder. Changes are saved on this PC${s.pending ? ` (${s.pending} waiting)` : ''} and upload when it's back.`);
-  if (s.pending) return h('div', { class: 'pref-status' }, `Uploading ${s.pending} change(s)…`);
+  if (s.pending) return h('div', { class: 'pref-status' }, `Uploading ${plural(s.pending, 'change')}…`);
   return h('div', { class: 'pref-status ok' }, 'Connected. Changes are saved to the shared folder.');
 }
 
@@ -1013,7 +1025,7 @@ function storageSection() {
     if (!r) return;
     state.storage = r.status;
     const { uploaded, adopted, conflicts, skipped } = r.report;
-    if (mode === 'shared') toast(`Shared folder in use: ${uploaded} file(s) uploaded, ${adopted} already there${conflicts ? `, ${conflicts} conflict copy(ies) kept` : ''}.`);
+    if (mode === 'shared') toast(`Shared folder in use: ${plural(uploaded, 'file')} uploaded, ${adopted} already there${conflicts ? `, ${plural(conflicts, 'conflict copy', 'conflict copies')} kept` : ''}.`);
     else toast('Project data is kept on this PC.');
     if (skipped.length) toast(`Skipped: ${skipped.join('; ')}`, true);
     await reloadAfterDataChange();
@@ -1103,7 +1115,7 @@ async function restoreDialog() {
           } }, 'Choose folder…')]);
       }) : [h('div', { class: 'muted' }, 'No project data in this backup.')]));
   };
-  const picker = select(Object.fromEntries(list.map((b, i) => [i, `${fmtDate(b.createdAt)} · ${b.pc} · ${b.reason || ''} · ${b.projects.length} project(s)`])), '0',
+  const picker = select(Object.fromEntries(list.map((b, i) => [i, `${fmtDate(b.createdAt)} · ${b.pc} · ${b.reason || ''} · ${plural(b.projects.length, 'project')}`])), '0',
     { size: Math.min(8, list.length + 1), style: 'height:auto', onchange: (e) => { snap = list[Number(e.target.value)]; drawDetail(); } });
   drawDetail();
   const body = h('div', null,
@@ -1347,11 +1359,24 @@ async function manualToolDialog(existing) {
   if (view) {
     state.installed = view;
     render();
-    toast(existing ? 'Saved' : `Added ${r.entries.length} tool(s)`);
+    toast(existing ? 'Saved' : `Added ${plural(r.entries.length, 'tool')}`);
   }
 }
 
-const VIEWS = [['overview', 'Overview'], ['mywork', 'My work'], ['design', 'Design Doc'], ['story', 'Story'], ['achievements', 'Achievements'], ['assets', 'Assets'], ['tools', 'Tools'], ['builds', 'Build Watch'], ['credits', 'Credits & Licenses'], ['activity', 'Activity'], ['settings', 'Project settings']];
+// Tabs in groups by job: where things stand, planning the game, making it,
+// shipping it. Project settings is a button in the header.
+const VIEW_GROUPS = [
+  [['overview', 'Overview'], ['mywork', 'My work']],
+  [['design', 'Design Doc'], ['story', 'Story'], ['achievements', 'Achievements']],
+  [['assets', 'Assets'], ['tools', 'Tools'], ['builds', 'Build Watch']],
+  [['credits', 'Credits & Licenses'], ['activity', 'Activity']],
+];
+const VIEWS = [...VIEW_GROUPS.flat(), ['settings', 'Project settings']];
+function switchView(k) {
+  flushGdd(); flushStory(); flushAchievements();
+  state.view = k;
+  render();
+}
 
 function renderMain() {
   const main = $('#main');
@@ -1374,12 +1399,16 @@ function renderMain() {
     state.meta.engine ? h('span', { class: 'pill' }, state.meta.engine) : null,
     h('div', { class: 'spacer' }),
     h('button', { class: 'btn', onclick: () => guard(() => api.shell.reveal(state.pid, '.')) }, 'Open folder'),
-    h('button', { class: 'btn', disabled: state.scanning, onclick: () => rescan() }, state.scanning ? 'Scanning…' : 'Rescan'));
+    h('button', { class: 'btn', disabled: state.scanning, onclick: () => rescan() }, state.scanning ? 'Scanning…' : 'Rescan'),
+    h('button', { class: 'btn' + (state.view === 'settings' ? ' current' : ''), 'aria-pressed': String(state.view === 'settings'), onclick: () => switchView(state.view === 'settings' ? 'overview' : 'settings') }, 'Project settings'));
   if (state.view === 'builds' && !isUnrealProject()) state.view = 'overview';
   const openMine = myOpenWork().length + mySections().length;
-  const tabs = h('div', { class: 'tabs' }, VIEWS.filter(([k]) => k !== 'builds' || isUnrealProject()).map(([k, label]) =>
-    h('button', { class: 'tab' + (state.view === k ? ' active' : ''), onclick: () => { flushGdd(); flushStory(); flushAchievements(); state.view = k; render(); } }, label,
-      k === 'mywork' && openMine ? h('span', { class: 'tab-count', title: `${openMine} open asset${openMine === 1 ? '' : 's'} assigned to you` }, openMine) : null)));
+  const tabs = h('div', { class: 'tabs', role: 'tablist' }, VIEW_GROUPS.map((group, gi) => [
+    gi ? h('span', { class: 'tab-sep', 'aria-hidden': 'true' }) : null,
+    group.filter(([k]) => k !== 'builds' || isUnrealProject()).map(([k, label]) =>
+      h('button', { class: 'tab' + (state.view === k ? ' active' : ''), role: 'tab', 'aria-selected': String(state.view === k), onclick: () => switchView(k) }, label,
+        k === 'mywork' && openMine ? h('span', { class: 'tab-count', title: `${openMine} open item${openMine === 1 ? '' : 's'} assigned to you` }, openMine) : null)),
+  ]).flat());
   const content = h('div', { class: 'content' + (['design', 'story', 'achievements'].includes(state.view) ? ' content-gdd' : '') });
   const view = { overview: viewOverview, mywork: viewMyWork, design: viewDesign, story: viewStory, achievements: viewAchievements, assets: viewAssets, tools: viewTools, builds: viewBuildWatch, credits: viewCredits, activity: viewActivity, settings: viewSettings }[state.view];
   content.append(...[].concat(view()).filter((n) => n != null && n !== false)); // append(null) would print "null"
@@ -1523,7 +1552,8 @@ function viewOverview() {
           issues.length > 12 ? h('button', { class: 'linklike', style: 'margin-top:8px', onclick: () => goAssets({ only: 'issues' }) }, `Show all ${issues.length} asset issues`) : null,
           issues.length + toolIssues.length + missingEngines.length ? null : h('div', { class: 'muted' }, 'Nothing to fix.')),
         h('div', { class: 'panel' }, h('h3', null, 'Recent activity'),
-          state.meta.activity.slice(0, 8).map((a) => activityRow(a))))),
+          state.meta.activity.slice(0, 10).map((a) => activityRow(a, { compact: true })),
+          state.meta.activity.length > 10 ? h('button', { class: 'linklike', style: 'margin-top:8px', onclick: () => switchView('activity') }, 'Show all activity') : null))),
   ];
 }
 
@@ -1553,29 +1583,42 @@ function assetToolbar() {
     ...Object.fromEntries(people().filter((n) => !sameName(n, myName())).map((n) => ['p:' + n, `Assigned to ${n}`])) };
   if (f.who && !who[f.who]) who[f.who] = f.who.startsWith('p:') ? `Assigned to ${f.who.slice(2)}` : f.who;
   if (f.q.trim()) search.classList.add('filter-on');
+  // Type and status are used most; the rest sit behind "More filters", which
+  // stays open while any of them is in use so an active filter is never hidden.
+  const moreActive = [f.origin, f.tag, f.who, f.only].filter(Boolean).length;
+  const showMore = state.moreFilters || moreActive > 0;
+  const clear = active ? h('button', { class: 'btn', title: 'Show all assets again', onclick: () => {
+    Object.assign(f, emptyFilters());
+    state.limit = PAGE;
+    renderMain();
+  } }, `Clear filters (${active})`) : null;
   return h('div', { class: 'topbar toolbar' },
-    search,
-    select({ '': 'All types', ...Object.fromEntries(Object.entries(CATEGORIES).map(([k, v]) => [k, v.label])) }, f.cat, { onchange: set('cat'), class: on(f.cat) }),
-    select({ '': 'Any status', '-': 'No status', ...Object.fromEntries(Object.entries(STATUSES).filter(([k]) => k).map(([k, v]) => [k, v.label])) }, f.status, { onchange: set('status'), class: on(f.status) }),
-    select({ '': 'Any origin', thirdparty: 'All third-party', '-': 'Unspecified', ...Object.fromEntries(Object.entries(ORIGINS).filter(([k]) => k)) }, f.origin, { onchange: set('origin'), class: on(f.origin) }),
-    select({ '': 'Any tag', ...Object.fromEntries(allTags().map((t) => [t, '#' + t])) }, f.tag, { onchange: set('tag'), class: on(f.tag) }),
-    select(who, f.who, { onchange: set('who'), class: on(f.who), 'aria-label': 'Assigned to' }),
-    select({ '': 'All items', tracked: 'With metadata', external: 'External only', missing: 'Missing files', issues: 'Has issues', unlicensed: 'Third-party, no license', noauthor: 'Needs an author for credits', unfinished: 'WIP or in review', nosource: 'Third-party, no source link' }, f.only, { onchange: set('only'), class: on(f.only) }),
-    active ? h('button', { class: 'btn', title: 'Show all assets again', onclick: () => {
-      Object.assign(f, emptyFilters());
-      state.limit = PAGE;
-      renderMain();
-    } }, `Clear filters (${active})`) : null,
-    h('div', { class: 'spacer' }),
-    h('label', { class: 'row', style: 'flex:none;gap:6px' }, h('span', { class: 'muted' }, 'Sort'),
-      select(ASSET_SORTS, state.assetSort, { 'aria-label': 'Sort assets', onchange: (e) => {
-        state.assetSort = e.target.value;
-        setUiPref('assetSort', state.assetSort);
+    h('div', { class: 'tb-group tb-filters' },
+      search,
+      select({ '': 'All types', ...Object.fromEntries(Object.entries(CATEGORIES).map(([k, v]) => [k, v.label])) }, f.cat, { onchange: set('cat'), class: on(f.cat), 'aria-label': 'Type' }),
+      select({ '': 'Any status', '-': 'No status', ...Object.fromEntries(Object.entries(STATUSES).filter(([k]) => k).map(([k, v]) => [k, v.label])) }, f.status, { onchange: set('status'), class: on(f.status), 'aria-label': 'Status' }),
+      h('button', { class: 'btn' + (showMore ? ' current' : ''), 'aria-expanded': String(showMore), title: 'Origin, tag, assignee and more', onclick: () => {
+        if (moreActive) return toast('These filters are in use. Clear them to hide the row.');
+        state.moreFilters = !state.moreFilters;
+        setUiPref('moreFilters', state.moreFilters);
         renderMain();
-      } })),
-    h('div', { class: 'segmented', role: 'group', 'aria-label': 'Layout' }, [['grid', 'Grid'], ['list', 'List']].map(([v, label]) =>
-      h('button', { type: 'button', 'aria-pressed': String(state.layout === v), onclick: () => { if (state.layout !== v) { state.layout = v; renderMain(); } } }, label))),
-    h('button', { class: 'btn primary', onclick: () => externalDialog() }, '+ External asset'));
+      } }, moreActive ? `More filters (${moreActive})` : 'More filters'),
+      clear),
+    h('div', { class: 'tb-group tb-view' },
+      h('label', { class: 'row', style: 'flex:none;gap:6px' }, h('span', { class: 'muted' }, 'Sort'),
+        select(ASSET_SORTS, state.assetSort, { 'aria-label': 'Sort assets', onchange: (e) => {
+          state.assetSort = e.target.value;
+          setUiPref('assetSort', state.assetSort);
+          renderMain();
+        } })),
+      h('div', { class: 'segmented', role: 'group', 'aria-label': 'Layout' }, [['grid', 'Grid'], ['list', 'List']].map(([v, label]) =>
+        h('button', { type: 'button', 'aria-pressed': String(state.layout === v), onclick: () => { if (state.layout !== v) { state.layout = v; renderMain(); } } }, label))),
+      h('button', { class: 'btn', title: 'Track something that isn\'t a file in this folder, such as a marketplace pack or licensed music', onclick: () => externalDialog() }, '+ External asset')),
+    showMore ? h('div', { class: 'tb-group tb-more' },
+      select({ '': 'Any origin', thirdparty: 'All third-party', '-': 'Unspecified', ...Object.fromEntries(Object.entries(ORIGINS).filter(([k]) => k)) }, f.origin, { onchange: set('origin'), class: on(f.origin), 'aria-label': 'Origin' }),
+      select({ '': 'Any tag', ...Object.fromEntries(allTags().map((t) => [t, '#' + t])) }, f.tag, { onchange: set('tag'), class: on(f.tag), 'aria-label': 'Tag' }),
+      select(who, f.who, { onchange: set('who'), class: on(f.who), 'aria-label': 'Assigned to' }),
+      select({ '': 'All items', tracked: 'With metadata', external: 'External only', missing: 'Missing files', issues: 'Has issues', unlicensed: 'Third-party, no license', noauthor: 'Needs an author for credits', unfinished: 'WIP or in review', nosource: 'Third-party, no source link' }, f.only, { onchange: set('only'), class: on(f.only), 'aria-label': 'Show' })) : null);
 }
 
 function thumbFor(item, big) {
@@ -1784,7 +1827,7 @@ function viewAssets() {
   }
   return [
     h('div', { class: 'muted row', style: 'margin-bottom:10px;gap:12px;flex-wrap:wrap' },
-      h('span', { style: 'flex:none' }, `${items.length.toLocaleString()} item(s)` + (state.selected.size ? `, ${state.selected.size} selected` : '')),
+      h('span', { style: 'flex:none' }, plural(items.length, 'item') + (state.selected.size ? `, ${state.selected.size} selected` : '')),
       h('span', { class: 'hint', style: 'flex:none' }, 'Ctrl/Shift-click or Shift+arrows to select several. Double-click or Enter opens.'),
       hiddenNonArt ? h('span', { style: 'flex:none' }, toggleNonArt(true))
         : state.showNonArt && !NON_ART.has(state.filters.cat) ? h('span', { style: 'flex:none' }, toggleNonArt(false)) : null),
@@ -1939,7 +1982,7 @@ function claimPanel(items) {
       mine.length === usable.length
         ? [h('button', { class: 'btn small', onclick: () => claimItems(usable, 0) }, single ? 'Done working on it' : 'Done working on these'),
           h('span', { class: 'claim-for' }, h('button', { class: 'btn small', onclick: () => claimItems(usable, state.claimFor) }, 'Extend'), h('span', { class: 'muted' }, 'for'), lengthPick)]
-        : [h('span', { class: 'claim-for' }, h('button', { class: 'btn small primary', onclick: () => claimItems(usable, state.claimFor) }, single ? 'I\'m working on this' : 'I\'m working on these'),
+        : [h('span', { class: 'claim-for' }, h('button', { class: 'btn small', onclick: () => claimItems(usable, state.claimFor) }, single ? 'I\'m working on this' : 'I\'m working on these'),
           h('span', { class: 'muted' }, 'for'), lengthPick),
           mine.length ? h('button', { class: 'btn small', onclick: () => claimItems(mine, 0) }, 'Release mine') : null]));
 }
@@ -1975,7 +2018,7 @@ function batchDetail(items) {
   const files = items.filter((i) => i.kind === 'file').length;
   return h('div', { class: 'detail' },
     h('h2', null, `${items.length} items selected`),
-    h('div', { class: 'path' }, `${files} file(s), ${items.length - files} other. Changes apply to all of them.`),
+    h('div', { class: 'path' }, `${plural(files, 'file')}, ${items.length - files} other. Changes apply to all of them.`),
     h('div', { class: 'actions' }, h('button', { class: 'btn small', onclick: () => { state.selected.clear(); render(); } }, 'Clear selection')),
     claimPanel(items),
     field('Set status', select({ '__': '— leave unchanged —', ...STATUSES }, '__', { onchange: (e) => e.target.value !== '__' && save({ status: e.target.value }) })),
@@ -2042,7 +2085,7 @@ async function relinkDialog(item) {
 function viewTools() {
   const tools = state.meta.tools.slice().sort((a, b) => (a.category || '').localeCompare(b.category || '') || a.name.localeCompare(b.name));
   const head = h('div', { class: 'row', style: 'margin-bottom:14px;flex-wrap:wrap' },
-    h('div', { style: 'flex:3' }, h('div', { class: 'muted' }, 'Software, engines, plugins, libraries and services used to make this game. Detection reads project files (e.g. .uproject, ProjectVersion.txt, project.godot, package manifests) and file types (.blend, .psd, .spp…).')),
+    h('div', { style: 'flex:3' }, h('div', { class: 'muted view-intro' }, 'The engines, apps, plugins, libraries and services used to make this game. Detect tools finds them from the project\'s files, such as project.godot, .uproject and .blend files.')),
     h('div', { class: 'row', style: 'flex:none' },
       h('button', { class: 'btn', onclick: detectDialog }, 'Detect tools'),
       h('button', { class: 'btn primary', onclick: () => toolDialog() }, '+ Add tool')));
@@ -2152,7 +2195,7 @@ async function detectDialog(found, intro) {
       checks.set(i, cb);
       return h('tr', null, h('td', null, cb), h('td', null, t.name, t.alreadyTracked ? h('span', { class: 'pill ok', style: 'margin-left:6px' }, 'tracked') : null), h('td', null, t.category), h('td', { class: 'mono' }, t.version), h('td', { class: 'muted', style: 'font-size:12px' }, t.evidence));
     })));
-  const picked = await modal({ title: `Detected ${found.length} tool(s)`, wide: true, body: intro ? h('div', null, h('p', { class: 'muted', style: 'margin-top:0' }, intro), body) : body, actions: [
+  const picked = await modal({ title: `Detected ${plural(found.length, 'tool')}`, wide: true, body: intro ? h('div', null, h('p', { class: 'muted', style: 'margin-top:0' }, intro), body) : body, actions: [
     { label: 'Cancel', value: null },
     { label: 'Add selected', primary: true, onClick: () => found.filter((t, i) => checks.get(i).checked && !t.alreadyTracked) }] });
   if (!picked || !picked.length) return;
@@ -2163,7 +2206,7 @@ async function detectDialog(found, intro) {
   }))));
   if (meta) {
     state.library = await api.tools.library();
-    toast(`Added ${picked.length} tool(s)`);
+    toast(`Added ${plural(picked.length, 'tool')}`);
     if (intro) {
       state.view = 'tools';
       render();
@@ -2267,7 +2310,7 @@ function releaseReport(checks) {
   const lines = [`# Release check: ${state.meta.name}`, '', `Checked ${new Date().toLocaleString()}.`, ''];
   lines.push(blocking.length ? `**Not ready: ${blocking.length} to fix before release.**` : '**Ready to release.**', '');
   for (const c of checks) lines.push(`- ${c.count ? (c.level === 'block' ? '[ ] Fix:' : '[ ] Check:') : '[x]'} ${c.count ? c.fail(c.count) : c.pass}`);
-  if (warns.length) lines.push('', `${warns.length} item(s) are worth checking but don't block a release.`);
+  if (warns.length) lines.push('', `${plural(warns.length, 'item')} ${warns.length === 1 ? 'is' : 'are'} worth checking but ${warns.length === 1 ? 'doesn\'t' : 'don\'t'} block a release.`);
   return lines.join('\n');
 }
 
@@ -2450,7 +2493,8 @@ function viewSettings() {
   const name = h('input', { type: 'text', value: m.name });
   const engine = select(ENGINES.includes(m.engine) ? ENGINES : [...ENGINES, m.engine], m.engine);
   const desc = h('textarea', { value: m.description });
-  return h('div', { style: 'max-width:620px' },
+  const shared = state.storage && state.storage.storage.mode === 'shared';
+  return h('div', { class: 'settings-cols' }, h('div', { class: 'settings-col' },
     h('div', { class: 'panel' },
       h('h3', null, 'Project details'),
       field('Name', name), field('Engine', engine), field('Description', desc),
@@ -2461,17 +2505,20 @@ function viewSettings() {
           toast('Saved');
         }
       } }, 'Save')),
-    fieldsPanel(),
+    fieldsPanel()),
+  h('div', { class: 'settings-col' },
     gddCopyPanel(),
     h('div', { class: 'panel' },
       h('h3', null, 'Storage'),
-      h('dl', { class: 'kv' }, h('dt', null, 'Folder'), h('dd', null, proj ? proj.root : ''), h('dt', null, 'Metadata'), h('dd', { class: 'mono' }, '.vgbuilder/project.json')),
+      h('dl', { class: 'kv' }, h('dt', null, 'Folder'), h('dd', { class: 'mono', style: 'word-break:break-all' }, proj ? proj.root : ''), h('dt', null, 'Project data'), h('dd', { class: 'mono' }, shared ? 'In the shared folder (App settings)' : '.vgbuilder/project.json')),
       h('div', { class: 'row', style: 'margin:8px 0' }, h('button', { class: 'btn', style: 'flex:none', title: 'Use after moving the project folder, or when its drive letter changes', onclick: () => chooseNewFolder(state.pid) }, 'Change folder…')),
-      h('p', { class: 'muted' }, 'Notes, tags, licenses and tools are stored in the project folder, so they can be committed to version control and shared with the team. Files themselves are never moved or modified.')),
+      h('p', { class: 'muted' }, shared
+        ? 'Notes, tags, licenses and tools are kept in the shared folder, so everyone using it sees the same data. Files themselves are never moved or changed.'
+        : 'Notes, tags, licenses and tools are kept in the project folder, so they can be committed to version control and shared with the team. Files themselves are never moved or changed.')),
     h('div', { class: 'panel' },
       h('h3', null, 'Remove project'),
       h('p', { class: 'muted' }, 'Removes the project from this list. Files and the .vgbuilder folder stay on disk; add the folder again to restore everything.'),
-      h('button', { class: 'btn danger', onclick: () => removeProject(state.pid) }, 'Remove from VG Builder')));
+      h('button', { class: 'btn danger', onclick: () => removeProject(state.pid) }, 'Remove from VG Builder'))));
 }
 
 // ---- design doc: always-up-to-date Markdown copy
@@ -2523,7 +2570,7 @@ function gddCopyPanel() {
       } }, 'Overwrite')) : null,
     c && c.state === 'error' ? h('p', { class: 'pill bad', style: 'display:block;white-space:normal;padding:6px 10px' }, `Couldn't write the file: ${c.message}`) : null,
     h('div', { class: 'row', style: 'gap:8px;flex-wrap:wrap' },
-      h('button', { class: 'btn' + (c ? '' : ' primary'), style: 'flex:none', onclick: choose }, c ? 'Change file…' : 'Choose file…'),
+      h('button', { class: 'btn', style: 'flex:none', onclick: choose }, c ? 'Change file…' : 'Choose file…'),
       c ? h('button', { class: 'btn', style: 'flex:none', onclick: () => guard(() => api.gdd.copyReveal(pid)) }, 'Show in folder') : null,
       c ? h('button', { class: 'btn danger', style: 'flex:none', onclick: async () => {
         if (!(await confirmBox('Stop the Markdown copy', `Stop updating ${c.display}? The file itself is left as it is.`, 'Stop'))) return;
@@ -2908,7 +2955,7 @@ function viewDesign() {
           g.sel = g.doc.sections[0].id;
           gddChanged();
           renderMain();
-        } }, h('div', { style: 'font-weight:600;margin-bottom:4px' }, t.label), h('div', { class: 'lbl' }, t.desc), h('div', { class: 'lbl', style: 'margin-top:6px' }, `${t.sections.length} section(s)`))),
+        } }, h('div', { style: 'font-weight:600;margin-bottom:4px' }, t.label), h('div', { class: 'lbl' }, t.desc), h('div', { class: 'lbl', style: 'margin-top:6px' }, plural(t.sections.length, 'section')))),
         h('div', { class: 'card', style: 'cursor:pointer', onclick: () => importObsidianDialog() },
           h('div', { style: 'font-weight:600;margin-bottom:4px' }, 'Import from Obsidian'),
           h('div', { class: 'lbl' }, 'Bring in a design doc you already wrote: one note, several notes, or a whole vault.'),

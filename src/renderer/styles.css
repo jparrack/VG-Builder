@@ -772,3 +772,34 @@ textarea.ach-unlock { min-height: 90px; }
 .moved-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 16px; }
 .moved-actions .btn { flex: none; }
 .nav-item.unavailable .proj-dot { background: transparent !important; box-shadow: inset 0 0 0 1.5px var(--muted); }
+
+/* ---------------------------------------------- navigation and emphasis */
+/* Tab groups: where things stand | plan | make | ship. */
+.tabs { gap: 0; align-items: stretch; scrollbar-width: none; }
+.tabs::-webkit-scrollbar { display: none; }
+.tab { padding: 10px 9px 9px; }
+.tab-sep { flex: none; width: 1px; margin: 11px 9px 12px; background: var(--line); }
+/* A header button for the page you're on: outlined, not filled. */
+.btn.current { border-color: var(--accent-line); color: var(--text); box-shadow: inset 0 -2px 0 var(--accent-line); }
+/* Yellow fill marks the one main action on a screen. A switch's chosen
+   option is a state, not an action: a raised neutral surface. */
+.segmented button[aria-pressed="true"] { background: var(--chip-bg); color: var(--text); box-shadow: inset 0 -2px 0 var(--accent-line); }
+/* Intro text above a view: keep lines readable. */
+.view-intro, .content > p.muted:first-child { max-width: 78ch; }
+/* Assets toolbar: filters on the left, view controls on the right (they wrap
+   to their own line when the details pane is open), extra filters below. */
+.toolbar { row-gap: 8px; }
+.toolbar .tb-group { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.toolbar .tb-filters { flex: 1 1 auto; }
+.toolbar .tb-view { flex: none; margin-left: auto; }
+.toolbar .tb-more { flex: 1 0 100%; padding-top: 8px; border-top: 1px dashed var(--line); }
+/* Overview: one line per change, the time on the right. */
+.activity-line { display: flex; align-items: baseline; gap: 12px; padding: 6px 0; border-bottom: 1px solid var(--row-line); }
+.activity-line .activity-what { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.activity-line .activity-who { font-weight: 600; }
+.activity-line time { flex: none; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+/* Project settings: what you edit on the left, where things are kept on the right. */
+.settings-cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(380px, 1fr)); gap: 0 20px; max-width: 1240px; align-items: start; }
+.settings-col { min-width: 0; }
+.two-col { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+.two-col > * { min-width: 0; }
