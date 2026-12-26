@@ -37,8 +37,8 @@ function bwTexts(v, at = Date.now()) {
   }
   if (v.rows.length) {
     const count = (s) => v.rows.filter((r) => r.state === s).length;
-    const bad = count('fail'), good = count('pass'), wait = v.rows.filter((r) => r.state === 'wait'), live = count('now') > 0;
-    t.head = `${v.title}: ${good + bad} of ${v.rows.length - count('again')} done${bad ? `, ${bad} failed` : good ? ', all passed' : ''}`;
+    const bad = count('fail'), good = count('pass'), none = count('none'), wait = v.rows.filter((r) => r.state === 'wait'), live = count('now') > 0;
+    t.head = `${v.title}: ${good + bad + none} of ${v.rows.length - count('again')} done${bad ? `, ${bad} failed` : none ? ', none failed' : good ? ', all passed' : ''}`;
     const took = v.rows.map((r) => r.seconds).filter(Boolean).sort((a, b) => a - b);
     const guess = took.length ? took[Math.floor(took.length / 2)] : 120;
     const sum = left + wait.reduce((a, r) => a + (r.usual || guess), 0);
@@ -51,11 +51,11 @@ function bwTexts(v, at = Date.now()) {
 }
 
 const BW_LOOK = {
-  pass: ['✓', 'Passed'], fail: ['✗', 'Failed'], again: ['↻', 'Run again below'], now: ['▶', 'Running'], wait: ['○', 'Waiting'],
+  pass: ['✓', 'Passed'], none: ['–', 'Finished, but it checks nothing'], fail: ['✗', 'Failed'], again: ['↻', 'Run again below'], now: ['▶', 'Running'], wait: ['○', 'Waiting'],
 };
 function bwRow(r) {
   const [mark, word] = BW_LOOK[r.state];
-  const time = r.state === 'again' ? (r.late ? 'out of time, run again' : 'failed, run again') : r.late ? 'ran out of time' : r.state === 'fail' ? 'failed' : r.seconds ? bwTime(r.seconds) : r.usual ? `usually ${bwTime(r.usual)}` : '';
+  const time = r.state === 'again' ? (r.late ? 'out of time, run again' : 'failed, run again') : r.late ? 'ran out of time' : r.state === 'fail' ? 'failed' : r.state === 'none' ? `${bwTime(r.seconds)}, checks nothing` : r.seconds ? bwTime(r.seconds) : r.usual ? `usually ${bwTime(r.usual)}` : '';
   return h('li', { class: `bw-row ${r.state}`, 'data-test': r.id }, h('span', { class: 'bw-mark', title: word, 'aria-label': word }, mark), h('span', { class: 'bw-start', title: 'Time started' }, r.start ? bwClock(r.start) : ''), h('span', { class: 'bw-name' }, r.title), h('span', { class: 'bw-time' }, time), bwWhy(r.id, r.title, r.why));
 }
 
@@ -123,7 +123,7 @@ function bwDraw() {
     $('#bw-list', box).replaceChildren(...v.rows.map(bwRow));
     // One block per test, in run order: the whole run at a glance. A block jumps to its row.
     const n = (st) => v.rows.filter((r) => r.state === st).length;
-    $('#bw-key', box).replaceChildren(...[['pass', 'passed'], ['fail', 'failed'], ['again', 'to run again'], ['now', 'running'], ['wait', 'waiting']]
+    $('#bw-key', box).replaceChildren(...[['pass', 'passed'], ['none', 'finished, no checks'], ['fail', 'failed'], ['again', 'to run again'], ['now', 'running'], ['wait', 'waiting']]
       .filter(([st]) => n(st)).map(([st, word]) => h('span', null, h('i', { class: `bw-seg ${st}`, 'aria-hidden': 'true' }), `${n(st)} ${word}`)));
     const strip = $('#bw-strip', box);
     strip.setAttribute('aria-label', t.head);

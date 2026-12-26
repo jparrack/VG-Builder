@@ -20,6 +20,7 @@ const { spawn } = require('node:child_process');
 
 const LOOK_MS = 2500; // between two looks at the running programs
 const IDLE_MS = 15000; // stop looking when nobody has asked for this long
+const QUIET_MS = 20000; // a game that has gone, and whose log is this old, has ended
 const KEEP = 12; // times kept for each thing
 const LOG_MAX = 4 * 1024 * 1024; // read at most this much of a game's log, from the end
 
@@ -132,6 +133,7 @@ function reasons(r, c) {
     else if (r.code) why.push(`The game closed with error code ${r.code}`);
     else if (!r.pass) why.push('It finished without making a single check');
   }
+  if (!why.length && c && !c.done) why.push(`The game closed before the test was finished${c.lastPass ? `. The last check that passed: ${c.lastPass}` : ', before any check was made'}`);
   if (!c) why.push('Its log is gone, so there is no more to show');
   return why;
 }
@@ -145,6 +147,15 @@ function excerpt(text, at) {
   const show = (l, i) => ({ text: clock(l) + logLine(l).text.slice(0, 400), bad: i === at || (checkLine(l) || { ok: true }).ok === false });
   const pick = (from, to) => { const out = []; for (let i = from; i < to; i++) if (own(lines[i])) out.push(show(lines[i], i)); return out; };
   return at < 0 ? pick(0, end).slice(-15) : [...pick(Math.max(0, at - 2000), end).slice(-13), ...pick(end, Math.min(lines.length, end + 500)).slice(0, 6)];
+}
+/** A test's state from its result and its log; either may be missing. The log knows better: a script may
+ *  count the checks wrongly, or fail to write its results at all. 'none': it finished, but checks nothing. */
+function verdict(r, c) {
+  if (c && (c.crash || c.fails.length)) return 'fail';
+  if (r && (r.code || r.fail)) return 'fail';
+  if (c && c.passes && (c.done || r)) return 'pass';
+  if (c && c.done) return 'none';
+  return r && r.pass > 0 && r.fail === 0 ? 'pass' : 'fail';
 }
 const logArg = (cmd) => { const m = /"-abslog=([^"]+)"|-abslog=(?:"([^"]+)"|([^\s"]+))/i.exec(cmd); return m ? m[1] || m[2] || m[3] : ''; };
 
@@ -214,18 +225,22 @@ function parseResults(text) {
   }
   return done;
 }
-function queueRows(queue, results, now, names, times = () => ({ start: null, seconds: 0 })) {
+/** checks(id, r): what the test's log says, or null. running: log file (as norm() has it) -> when that game started. */
+function queueRows(queue, results, now, names, checks = () => null, running = new Map(), logFor = () => '') {
   const repeated = new Set(queue.items.map((i) => i.replaces).filter(Boolean));
   let live = false;
   return queue.items.map((i) => {
     const row = { id: i.id, key: i.key, title: label(i.key, names).title + (i.replaces ? ', again' : ''), state: 'wait', seconds: 0, start: null, late: false };
     const r = results[i.id];
-    if (r) {
-      Object.assign(row, times(i.id));
-      const good = r.code === 0 && r.fail === 0 && r.pass > 0;
-      row.late = r.code === 124 && r.fail === 0; // stopped at its time limit
-      row.state = good ? 'pass' : repeated.has(i.id) ? 'again' : 'fail';
-    } else if (now && !live && now.key === i.key) {
+    const mine = running.get(logFor(i.id)); // its own game is running, perhaps next to another one
+    const c = mine === undefined ? checks(i.id, r) : null;
+    if (mine !== undefined) { row.state = 'now'; row.start = mine; }
+    else if (r || c) {
+      if (c) { row.start = c.start; row.seconds = c.seconds; }
+      row.state = verdict(r, c);
+      row.late = row.state === 'fail' && !!r && r.code === 124 && !r.fail && !(c && (c.crash || c.fails.length)); // stopped at its time limit
+      if (row.state === 'fail') { row.why = reasons(r, c); if (repeated.has(i.id)) row.state = 'again'; }
+    } else if (now && !live && now.key === i.key && !(now.log && running.size && queue.items.some((q) => running.has(logFor(q.id)) && norm(now.log) === logFor(q.id)))) {
       row.state = 'now';
       row.start = now.start;
       live = true;
@@ -248,7 +263,7 @@ class BuildWatch {
     this.buildLog = buildLog;
     this.procs = null;
     this.seenAt = 0;
-    this.projects = new Map(); // root -> { last, lastSeen, finished, times }
+    this.projects = new Map(); // root -> { last, lastSeen, finished }
     this.error = '';
     this.logs = new Map(); // log file -> { sig, checks }, so a log is read once
   }
@@ -343,16 +358,20 @@ class BuildWatch {
     const had = this.logs.get(file);
     if (had && had.sig === sig) return had.checks;
     if (this.logs.size > 300) this.logs.clear();
-    const checks = readChecks(readPart(file, { tail: LOG_MAX }));
+    const checks = { ...readChecks(readPart(file, { tail: LOG_MAX })), ...logTimes(file), written: st.mtimeMs };
     this.logs.set(file, { sig, checks });
     return checks;
   }
   /** The log of a finished test. Unreal renames the last run's log to "<id>-backup-<time>.log" when it starts
    *  again, so the newest one may be about a later run than the results: take the last one written before them. */
-  logOf(q, id) {
-    if (!q.logs || !q.results || /[\\/]/.test(id)) return '';
+  logOf(q, id, r) {
+    if (!q.logs || /[\\/]/.test(id)) return '';
     const dir = path.join(q.logs, `u_${id}`);
     try {
+      if (!r) { // no result written: the newest log, if it is from this run
+        const file = path.join(dir, `${id}.log`);
+        return fs.statSync(file).mtimeMs >= q.since ? file : '';
+      }
       const until = fs.statSync(q.results).mtimeMs + 5000;
       const all = fs.readdirSync(dir).filter((f) => f === `${id}.log` || (f.startsWith(`${id}-backup-`) && f.endsWith('.log')))
         .map((f) => ({ file: path.join(dir, f), at: fs.statSync(path.join(dir, f)).mtimeMs })).sort((a, b) => b.at - a.at);
@@ -363,32 +382,34 @@ class BuildWatch {
   details(root, id) {
     const p = this.projects.get(root);
     const q = this.readQueue(root);
-    const file = id ? (q && Array.isArray(q.items) && q.items.some((i) => i.id === id) ? this.logOf(q, id) : '') : (p && p.finished && p.finished.log) || '';
+    const file = id ? (q && Array.isArray(q.items) && q.items.some((i) => i.id === id) ? this.logOf(q, id, this.results(q)[id]) : '') : (p && p.finished && p.finished.log) || '';
     const c = this.checks(file);
     return c ? { file, lines: excerpt(readPart(file, { tail: LOG_MAX }), c.at) } : { file: '', lines: [] };
   }
   /** queue.json, with its results and logs paths made absolute (relative ones are from its folder). */
   readQueue(root) {
-    const q = readJson(path.join(this.dir(root), 'queue.json'));
+    const file = path.join(this.dir(root), 'queue.json');
+    const q = readJson(file);
     if (!q || typeof q !== 'object') return null;
+    try { q.since = fs.statSync(file).mtimeMs; } catch { return null; }
     for (const k of ['results', 'logs']) if (typeof q[k] === 'string' && q[k] && !path.isAbsolute(q[k])) q[k] = path.resolve(this.dir(root), q[k]);
     return q;
   }
+  results(q) { return q.results ? parseResults(readPart(q.results)) : {}; }
   queue(root, now) {
-    const file = path.join(this.dir(root), 'queue.json');
     const q = this.readQueue(root);
     if (!q || !Array.isArray(q.items)) return { rows: [] };
-    const p = this.projects.get(root);
-    const results = q.results ? parseResults(readPart(q.results)) : {};
-    const times = (id) => {
-      const log = this.logOf(q, id);
-      if (!p.times.has(log)) p.times.set(log, log ? logTimes(log) : { start: null, seconds: 0 });
-      return p.times.get(log);
+    const running = new Map();
+    for (const g of this.procs || []) { const log = g.cmd && logArg(g.cmd); if (log) running.set(norm(log), g.start); }
+    const logFor = (id) => (q.logs ? norm(path.join(q.logs, `u_${id}`, `${id}.log`)) : '');
+    const checks = (id, r) => {
+      const c = this.checks(this.logOf(q, id, r));
+      // Without a result: over when the test says so, or when its log has gone quiet.
+      return !c || r || c.done || Date.now() - c.written > QUIET_MS ? c : null;
     };
-    const rows = queueRows(q, results, now, this.names(root), times);
-    for (const r of rows) if (r.state === 'fail' || r.state === 'again') r.why = reasons(results[r.id], this.checks(this.logOf(q, r.id)));
+    const rows = queueRows(q, this.results(q), now, this.names(root), checks, running, logFor);
     const over = !rows.some((r) => r.state === 'wait' || r.state === 'now');
-    if (over && Date.now() - fs.statSync(file).mtimeMs > 12 * 3600e3) return { rows: [] }; // yesterday's
+    if (over && Date.now() - q.since > 12 * 3600e3) return { rows: [] }; // yesterday's
     return { title: q.title || 'Tests', rows };
   }
   expected(now, history) {
@@ -418,7 +439,7 @@ class BuildWatch {
   /** Everything the page shows. Times are in ms since 1970 (start) and seconds (the rest). */
   get(root) {
     if (process.platform !== 'win32') return { ready: true, error: 'Build Watch works on Windows only.', now: null, rows: [] };
-    if (!this.projects.has(root)) { this.projects.set(root, { last: null, lastSeen: 0, finished: null, times: new Map() }); if (this.procs) this.follow(root); }
+    if (!this.projects.has(root)) { this.projects.set(root, { last: null, lastSeen: 0, finished: null }); if (this.procs) this.follow(root); }
     this.start();
     if (!this.procs) return { ready: !!this.error, error: this.error, now: null, rows: [] };
     const p = this.projects.get(root);
@@ -433,4 +454,4 @@ class BuildWatch {
   }
 }
 
-module.exports = { decode, BuildWatch, testKey, label, findWork, usual, logTimes, buildProgress, parseResults, queueRows, checkLine, readChecks, reasons, excerpt };
+module.exports = { decode, BuildWatch, testKey, label, findWork, usual, logTimes, buildProgress, parseResults, queueRows, verdict, checkLine, readChecks, reasons, excerpt };

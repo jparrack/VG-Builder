@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { decode, BuildWatch, testKey, label, findWork, usual, logTimes, buildProgress, parseResults, queueRows, checkLine, readChecks, reasons, excerpt } = require('../src/buildwatch');
+const { decode, BuildWatch, testKey, label, findWork, usual, logTimes, buildProgress, parseResults, queueRows, verdict, checkLine, readChecks, reasons, excerpt } = require('../src/buildwatch');
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'vgb-bw-'));
 const root = path.join(tmp, 'My Game');
@@ -131,6 +131,39 @@ assert.equal(findWork([{ ...game, cmd: `${game.cmd} -abslog=C:/logs/x.log -unatt
   assert.deepEqual([v.finished.ok, v.finished.why[0]], [false, 'the uniform is there']);
   assert.ok(bw.details(root, '').lines.length);
   assert.equal(JSON.parse(fs.readFileSync(path.join(root, 'Saved', 'BuildWatch', 'history-app.json'), 'utf8'))['operatest|Opera'].length, 1, 'a failed run is not timed');
+
+  // The script's results file is empty or wrong: the games' own logs still tick the tests, two at a time too.
+  {
+    const r3 = path.join(tmp, 'NoResults');
+    const dir = path.join(tmp, 'nr');
+    const T = (s) => `${stamp(s)}LogTemp: Display: `;
+    const add = (id, text, age = 60) => { const f = path.join(dir, `u_${id}`, `${id}.log`); w(f, text); const at = Date.now() / 1000 - age; fs.utimesSync(f, at, at); return f; };
+    const good = `${T('01')}ATest: PASS: it opens\n${T('09')}ATest: done, 0 failed\n`;
+    const qf = path.join(r3, 'Saved', 'BuildWatch', 'queue.json');
+    w(qf, { title: 'Run', results: path.join(tmp, 'empty.txt'), logs: dir, items: ['good', 'bad', 'measure', 'killed', 'fresh', 'one', 'two', 'stale', 'later'].map((id) => ({ id, key: `${id}test` })) });
+    fs.utimesSync(qf, Date.now() / 1000 - 600, Date.now() / 1000 - 600);
+    w(path.join(tmp, 'empty.txt'), '\r\n');
+    add('good', good);
+    add('bad', failLog);
+    add('measure', `${T('01')}ATest: reading 4\n${T('02')}ATest: done\n`);
+    add('killed', `${T('01')}ATest: PASS  it opens\n`);
+    add('fresh', `${T('01')}ATest: PASS  it opens\n`, 2);
+    const one = add('one', good, 1), two = add('two', '', 1);
+    add('stale', good, 3600);
+    const bw3 = new BuildWatch({ buildLog: path.join(tmp, 'Log.txt') });
+    bw3.start = () => {};
+    const g = (id, log, start) => ({ id, name: 'UnrealEditor.exe', start, cmd: `UnrealEditor.exe "${r3}/A.uproject" -game -onetest -abslog=${log.replace(/\\/g, '/')}` });
+    bw3.look(JSON.stringify([g(11, one, 5), g(12, two, 6)]));
+    const v3 = bw3.get(r3);
+    assert.deepEqual(v3.rows.map((r) => `${r.id} ${r.state}`), ['good pass', 'bad fail', 'measure none', 'killed fail', 'fresh wait', 'one now', 'two now', 'stale wait', 'later wait']);
+    assert.deepEqual([v3.rows[5].start, v3.rows[6].start], [5, 6]);
+    assert.equal(v3.rows[0].seconds, 8);
+    assert.match(v3.rows[3].why[0], /closed before the test was finished\. The last check that passed: it opens/);
+    assert.ok(bw3.details(r3, 'bad').lines.some((l) => l.bad), 'details work without a result');
+    w(path.join(tmp, 'empty.txt'), '== good exit 0 | pass 0 fail 0 | miscounted by the script\n');
+    assert.equal(bw3.get(r3).rows[0].state, 'pass', 'the log corrects a wrong count');
+    assert.equal(verdict({ code: 124, pass: 3, fail: 0 }, { crash: '', fails: [], passes: 3, done: true }), 'fail', 'stopped by its time limit is no pass');
+  }
 
   // Results written by Windows PowerShell 5 (UTF-16), and queue.json paths relative to its folder.
   {

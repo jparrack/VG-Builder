@@ -748,6 +748,7 @@ textarea.ach-unlock { min-height: 90px; }
 .bw-strip { display: flex; gap: 3px; margin: 8px 0 10px; }
 .bw-seg { flex: 1 1 0; min-width: 4px; height: 14px; padding: 0; border: 0; border-radius: 2px; background: var(--chip-bg); cursor: pointer; }
 .bw-seg.pass { background: var(--ok); }
+.bw-seg.none { background: var(--muted); }
 .bw-seg.fail { background: var(--bad); }
 .bw-seg.again { background: var(--bad); opacity: .45; }
 .bw-seg.now { background: var(--signal); }
