@@ -768,6 +768,24 @@ function updateBadge() {
   return h('button', { class: 'pill ok', style: 'cursor:pointer;background:none', title: `Version ${u.latest.version} is available (you have ${u.current})`, onclick: updateDialog }, `Update to ${u.latest.version}`);
 }
 
+// The release notes without what the dialog already says or does: the title,
+// and how to install.
+function notesForUpdate(md) {
+  let skip = 0; // the level of the heading whose section is being left out
+  let fenced = false;
+  const kept = String(md || '').replace(/\r\n?/g, '\n').split('\n').filter((line, i) => {
+    if (/^```/.test(line)) fenced = !fenced;
+    const m = !fenced && /^(#{1,6})\s+(.*)$/.exec(line);
+    if (m) {
+      if (skip && m[1].length <= skip) skip = 0;
+      if (!skip && /^install( or update|ing|ation)?\s*$/i.test(m[2])) skip = m[1].length;
+      if (i === 0 && /^VG Builder v?\d/i.test(m[2])) return false;
+    }
+    return !skip;
+  }).join('\n').trim();
+  return kept || String(md || '').trim();
+}
+
 async function updateDialog() {
   const u = state.update;
   if (!u || !u.available) return;
@@ -777,9 +795,10 @@ async function updateDialog() {
     : !l.asset ? `This release has no download for this PC (win-${u.arch}).`
       : !l.asset.sha256 ? 'This release has no SHA-256 checksum, so the app won\'t install it automatically. Download it from the release page.'
         : null;
-  const notes = l.notes ? h('pre', { class: 'credits', style: 'max-height:220px;overflow:auto;margin:10px 0 0' }, l.notes) : null;
+  const notes = l.notes ? h('div', { class: 'update-notes md', tabindex: '0', role: 'region', 'aria-label': 'Release notes' }, renderMarkdown(notesForUpdate(l.notes))) : null;
   const r = await modal({
     title: `VG Builder ${l.version} is available`,
+    wide: true,
     body: h('div', null,
       h('p', { style: 'margin-top:0' }, `You have ${u.current}.`, l.publishedAt ? ` Released ${new Date(l.publishedAt).toLocaleDateString()}.` : '', l.asset && l.asset.size ? ` Download size ${fmtSize(l.asset.size)}.` : ''),
       why ? h('p', { class: 'pill warn', style: 'display:block;white-space:normal;padding:6px 10px' }, why)
@@ -787,7 +806,7 @@ async function updateDialog() {
       notes),
     actions: [
       { label: 'Later', value: null },
-      { label: 'What\'s new', value: 'notes' },
+      { label: 'View on GitHub', value: 'notes' },
       ...(u.installable ? [{ label: 'Update now', value: 'install', primary: true }] : []),
     ],
   });

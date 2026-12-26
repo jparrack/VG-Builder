@@ -141,7 +141,7 @@ Copies running from source (`npm start`) only link to the release page.
 
 1. Bump `version` in `package.json`, commit and push.
 2. Run `npm run package` (about 2 minutes). It writes three files to `dist/`: `VG-Builder-Setup-<version>-win-x64.exe`, `VG-Builder-<version>-win-x64.zip` and `…zip.sha256`.
-3. On GitHub, go to **Releases > Draft a new release** and create the tag `v<version>`, e.g. `v0.4.0`. Write the notes, which the app shows under "What's new".
+3. On GitHub, go to **Releases > Draft a new release** and create the tag `v<version>`, e.g. `v0.4.0`. Write the notes in Markdown. The app shows them in the update window, without the title and the "Install or update" section.
 4. Attach all three files, then publish. Don't mark it as a pre-release, because the app only sees the latest full release. The setup exe is for new installs; in-app updates use the zip.
 
 The app installs an update only if it can verify the checksum: GitHub's own digest of the asset, the `.sha256` file, or a line in the notes containing the hash. Otherwise it only offers the release page. For ARM PCs, also attach the zip from `npm run package:arm64` and its `.sha256`.
