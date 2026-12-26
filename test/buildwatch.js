@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { BuildWatch, testKey, label, findWork, usual, logTimes, buildProgress, parseResults, queueRows, checkLine, readChecks, reasons, excerpt } = require('../src/buildwatch');
+const { decode, BuildWatch, testKey, label, findWork, usual, logTimes, buildProgress, parseResults, queueRows, checkLine, readChecks, reasons, excerpt } = require('../src/buildwatch');
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'vgb-bw-'));
 const root = path.join(tmp, 'My Game');
@@ -131,6 +131,25 @@ assert.equal(findWork([{ ...game, cmd: `${game.cmd} -abslog=C:/logs/x.log -unatt
   assert.deepEqual([v.finished.ok, v.finished.why[0]], [false, 'the uniform is there']);
   assert.ok(bw.details(root, '').lines.length);
   assert.equal(JSON.parse(fs.readFileSync(path.join(root, 'Saved', 'BuildWatch', 'history-app.json'), 'utf8'))['operatest|Opera'].length, 1, 'a failed run is not timed');
+
+  // Results written by Windows PowerShell 5 (UTF-16), and queue.json paths relative to its folder.
+  {
+    const line = '== t1 exit 0 | pass 3 fail 0 | done\r\n== t2 exit 0 | pass 1 fail 1 | done\r\n';
+    const le = Buffer.from(line, 'utf16le');
+    assert.equal(decode(Buffer.concat([Buffer.from([0xff, 0xfe]), le])), line, 'UTF-16LE with its mark');
+    assert.equal(decode(le), line, 'UTF-16LE without a mark');
+    assert.equal(decode(Buffer.concat([Buffer.from([0xfe, 0xff]), Buffer.from(le).swap16()])), line, 'UTF-16BE');
+    assert.equal(decode(Buffer.from('\uFEFF' + line, 'utf8')), line, 'UTF-8 with its mark');
+    assert.equal(decode(le.subarray(3), 3), line.slice(2), 'a UTF-16 tail read from an odd place');
+    const r2 = path.join(tmp, 'Relative');
+    const bwDir = path.join(r2, 'Saved', 'BuildWatch');
+    fs.mkdirSync(bwDir, { recursive: true });
+    fs.writeFileSync(path.join(bwDir, 'queue.json'), JSON.stringify({ title: 'Night run', results: 'results.txt', logs: 'logs', items: [{ id: 't1', key: 'operatest' }, { id: 't2', key: 'lifetest' }, { id: 't3', key: 'wheeltest' }] }));
+    fs.writeFileSync(path.join(bwDir, 'results.txt'), Buffer.concat([Buffer.from([0xff, 0xfe]), le]));
+    const w = new BuildWatch({ buildLog: path.join(tmp, 'none.txt') });
+    w.projects.set(r2, { last: null, lastSeen: 0, finished: null, times: new Map() });
+    assert.deepEqual(w.queue(r2, null).rows.map((r) => r.state), ['pass', 'fail', 'wait'], 'ticks from a UTF-16 results file at a relative path');
+  }
 
   if (process.platform === 'win32') { // one real look at this PC
     const real = new BuildWatch();

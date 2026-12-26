@@ -101,11 +101,15 @@ function bwDraw() {
   const t = bwTexts(v);
   const rows = JSON.stringify(v.rows);
   if (!$('#bw-now', box)) {
+    // Wide windows: what's running now on the left (it stays in view), the run of tests on the right.
     box.replaceChildren(
-      h('section', { class: 'bw-now', id: 'bw-now' }, h('h2', { id: 'bw-title' }), h('p', { class: 'muted', id: 'bw-what' }),
-        h('div', { class: 'bar bw-bar', id: 'bw-bar' }, h('div')), h('div', { class: 'bw-line' }, h('span', { class: 'muted', id: 'bw-clock' }), h('strong', { id: 'bw-left' }))),
-      h('section', { id: 'bw-run' }, h('h3', { id: 'bw-head' }), h('p', { class: 'bw-all', id: 'bw-all' }), h('ul', { class: 'bw-list', id: 'bw-list' })),
-      h('p', { class: 'muted', id: 'bw-last' }), h('div', { class: 'bw-last-why', id: 'bw-last-why' }));
+      h('div', { class: 'bw-side' },
+        h('section', { class: 'bw-now', id: 'bw-now' }, h('h2', { id: 'bw-title' }), h('p', { class: 'muted', id: 'bw-what' }),
+          h('div', { class: 'bar bw-bar', id: 'bw-bar' }, h('div')), h('div', { class: 'bw-line' }, h('span', { class: 'muted', id: 'bw-clock' }), h('strong', { id: 'bw-left' }))),
+        h('p', { class: 'muted', id: 'bw-last' }), h('div', { class: 'bw-last-why', id: 'bw-last-why' })),
+      h('section', { class: 'bw-main', id: 'bw-run' }, h('h3', { id: 'bw-head' }),
+        h('div', { class: 'bw-strip', id: 'bw-strip', role: 'img' }), h('div', { class: 'bw-key', id: 'bw-key' }),
+        h('p', { class: 'bw-all', id: 'bw-all' }), h('ul', { class: 'bw-list', id: 'bw-list' })));
     b.drawn = '';
   }
   for (const k of ['title', 'what', 'clock', 'left', 'head', 'all', 'last']) { const el = $(`#bw-${k}`, box); if (el.textContent !== t[k]) el.textContent = t[k]; }
@@ -113,7 +117,21 @@ function bwDraw() {
   $('#bw-bar', box).classList.toggle('unsure', t.unsure);
   $('#bw-bar > div', box).style.width = t.unsure ? '' : `${Math.min(100, (t.bar || 0) * 100)}%`;
   $('#bw-run', box).hidden = !v.rows.length;
-  if (b.drawn !== rows) { b.drawn = rows; $('#bw-list', box).replaceChildren(...v.rows.map(bwRow)); }
+  box.classList.toggle('has-run', v.rows.length > 0);
+  if (b.drawn !== rows) {
+    b.drawn = rows;
+    $('#bw-list', box).replaceChildren(...v.rows.map(bwRow));
+    // One block per test, in run order: the whole run at a glance. A block jumps to its row.
+    const n = (st) => v.rows.filter((r) => r.state === st).length;
+    $('#bw-key', box).replaceChildren(...[['pass', 'passed'], ['fail', 'failed'], ['again', 'to run again'], ['now', 'running'], ['wait', 'waiting']]
+      .filter(([st]) => n(st)).map(([st, word]) => h('span', null, h('i', { class: `bw-seg ${st}`, 'aria-hidden': 'true' }), `${n(st)} ${word}`)));
+    const strip = $('#bw-strip', box);
+    strip.setAttribute('aria-label', t.head);
+    strip.replaceChildren(...v.rows.map((r) => h('button', { type: 'button', class: `bw-seg ${r.state}`, title: `${r.title}: ${BW_LOOK[r.state][1]}`, tabindex: '-1', onclick: () => {
+      const row = box.querySelector(`.bw-row[data-test="${CSS.escape(r.id)}"]`);
+      if (row) { row.scrollIntoView({ block: 'center', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' }); row.classList.remove('flash'); void row.offsetWidth; row.classList.add('flash'); }
+    } })));
+  }
   // The last finished test's reasons, unless the list above already gives them.
   const f = v.finished;
   const why = f && f.why && !v.rows.some((r) => r.why && r.why[0] === f.why[0]) ? f.why : [];

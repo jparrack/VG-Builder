@@ -26,6 +26,20 @@ const LOG_MAX = 4 * 1024 * 1024; // read at most this much of a game's log, from
 const BUILD_LOG = path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'), 'UnrealBuildTool', 'Log.txt');
 
 // ---------------------------------------------------------------- reading
+/** Text in UTF-8 or UTF-16. Windows PowerShell 5 writes UTF-16 with ">>" and Out-File, so a
+ *  script's results file may be either. from: where in the file the bytes start. */
+function decode(buf, from = 0) {
+  const atStart = from === 0;
+  if (atStart && buf[0] === 0xff && buf[1] === 0xfe) return buf.subarray(2).toString('utf16le');
+  if (atStart && buf[0] === 0xfe && buf[1] === 0xff) return Buffer.from(buf.subarray(2)).swap16().toString('utf16le');
+  // No mark (or the middle of a file): mostly zero bytes in every other place means UTF-16LE.
+  // A read from the middle may start halfway through a character: then the zeros are in the even places.
+  const sample = buf.subarray(0, 4000);
+  const zeros = [0, 0];
+  for (let i = 0; i < sample.length; i++) if (sample[i] === 0) zeros[i % 2]++;
+  if (sample.length >= 8 && Math.max(...zeros) > sample.length / 4) return buf.subarray(zeros[0] > zeros[1] ? 1 : 0).toString('utf16le');
+  return buf.toString('utf8').replace(/^\uFEFF/, '');
+}
 function readPart(file, { head = 0, tail = 0 } = {}) {
   let fd;
   try {
@@ -34,7 +48,7 @@ function readPart(file, { head = 0, tail = 0 } = {}) {
     const from = tail ? Math.max(0, size - tail) : 0;
     const buf = Buffer.alloc(head ? Math.min(head, size) : size - from);
     const n = fs.readSync(fd, buf, 0, buf.length, from);
-    return buf.toString('utf8', 0, n).replace(/^\uFEFF/, '');
+    return decode(buf.subarray(0, n), from);
   } catch {
     return '';
   } finally {
@@ -193,7 +207,7 @@ function parseResults(text) {
   const done = {};
   let r = null;
   for (const line of text.split(/\r?\n/)) {
-    const m = /^== (\S+) exit (\d+)(?:.*?pass (\d+) fail (\d+))?/.exec(line);
+    const m = /^\s*== (\S+) exit (\d+)(?:.*?pass (\d+) fail (\d+))?/.exec(line);
     if (m) r = done[m[1]] = { code: +m[2], pass: +(m[3] || 0), fail: m[4] === undefined ? null : +m[4], said: [] };
     else if (/^(==|--)/.test(line)) r = null;
     else if (r) { const c = checkLine(line); if (c && !c.ok) r.said.push(c.what); }
@@ -348,14 +362,21 @@ class BuildWatch {
   /** The log behind a row (its id) or behind the last finished test (''), with the lines where it went wrong. */
   details(root, id) {
     const p = this.projects.get(root);
-    const q = readJson(path.join(this.dir(root), 'queue.json'));
+    const q = this.readQueue(root);
     const file = id ? (q && Array.isArray(q.items) && q.items.some((i) => i.id === id) ? this.logOf(q, id) : '') : (p && p.finished && p.finished.log) || '';
     const c = this.checks(file);
     return c ? { file, lines: excerpt(readPart(file, { tail: LOG_MAX }), c.at) } : { file: '', lines: [] };
   }
+  /** queue.json, with its results and logs paths made absolute (relative ones are from its folder). */
+  readQueue(root) {
+    const q = readJson(path.join(this.dir(root), 'queue.json'));
+    if (!q || typeof q !== 'object') return null;
+    for (const k of ['results', 'logs']) if (typeof q[k] === 'string' && q[k] && !path.isAbsolute(q[k])) q[k] = path.resolve(this.dir(root), q[k]);
+    return q;
+  }
   queue(root, now) {
     const file = path.join(this.dir(root), 'queue.json');
-    const q = readJson(file);
+    const q = this.readQueue(root);
     if (!q || !Array.isArray(q.items)) return { rows: [] };
     const p = this.projects.get(root);
     const results = q.results ? parseResults(readPart(q.results)) : {};
@@ -412,4 +433,4 @@ class BuildWatch {
   }
 }
 
-module.exports = { BuildWatch, testKey, label, findWork, usual, logTimes, buildProgress, parseResults, queueRows, checkLine, readChecks, reasons, excerpt };
+module.exports = { decode, BuildWatch, testKey, label, findWork, usual, logTimes, buildProgress, parseResults, queueRows, checkLine, readChecks, reasons, excerpt };

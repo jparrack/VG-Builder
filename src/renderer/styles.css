@@ -735,7 +735,26 @@ textarea.ach-unlock { min-height: 90px; }
 .claude-examples { margin: 4px 0 0; padding-left: 18px; line-height: 1.7; }
 
 /* Build Watch */
+/* Build Watch: one column; on wide windows what's running stays on the left
+   and the run of tests takes the rest of the width. */
 .bw { max-width: 720px; }
+.bw.has-run { max-width: 1500px; }
+@media (min-width: 1180px) {
+  .bw.has-run { display: grid; grid-template-columns: minmax(340px, 5fr) minmax(0, 7fr); gap: 0 28px; align-items: start; }
+  .bw.has-run .bw-side { position: sticky; top: 0; }
+  .bw.has-run #bw-run h3 { margin-top: 0; }
+}
+/* The whole run at a glance: a block per test. */
+.bw-strip { display: flex; gap: 3px; margin: 8px 0 10px; }
+.bw-seg { flex: 1 1 0; min-width: 4px; height: 14px; padding: 0; border: 0; border-radius: 2px; background: var(--chip-bg); cursor: pointer; }
+.bw-seg.pass { background: var(--ok); }
+.bw-seg.fail { background: var(--bad); }
+.bw-seg.again { background: var(--bad); opacity: .45; }
+.bw-seg.now { background: var(--signal); }
+.bw-seg:hover { outline: 2px solid var(--text); outline-offset: 1px; }
+.bw-row.flash { animation: bw-flash 1.2s ease-out; }
+@keyframes bw-flash { from { background: var(--selected-row); } to { background: transparent; } }
+@media (prefers-reduced-motion: reduce) { .bw-row.flash { animation: none; background: var(--selected-row); } }
 .bw [hidden] { display: none; }
 .bw-now { background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-l); padding: 18px 20px 16px; }
 .bw-now h2 { margin: 0; font: 600 24px/1.2 var(--display); }
@@ -823,3 +842,8 @@ table.asset-list tr.selected td:first-child { box-shadow: inset 3px 0 0 var(--si
    colour, or the columns scrolling beneath it show through. */
 table.asset-list tr.selected td:first-child { background: linear-gradient(var(--selected-row), var(--selected-row)), var(--bg); }
 table.asset-list tr.clickable:hover td:first-child { background: linear-gradient(var(--panel), var(--panel)), var(--bg); }
+
+.bw-key { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: -2px 0 10px; color: var(--muted); font-size: 12.5px; font-variant-numeric: tabular-nums; }
+.bw-key span { display: inline-flex; align-items: center; gap: 6px; }
+.bw-key .bw-seg { display: inline-block; flex: none; width: 10px; height: 10px; cursor: default; }
+.bw-key .bw-seg:hover { outline: none; }
