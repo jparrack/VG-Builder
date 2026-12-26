@@ -727,31 +727,66 @@ function render() {
   renderDetail();
 }
 
+// The project switcher, then the open project's pages, then this PC.
 function renderSidebar() {
   const sb = $('#sidebar');
+  const focus = sb.contains(document.activeElement) ? document.activeElement.dataset.nav : null;
+  const proj = state.projects.find((p) => p.id === state.pid);
+  const pages = proj && proj.available;
+  const item = (k, label) => h('button', { class: 'nav-item' + (state.page === 'project' && state.view === k ? ' active' : ''), 'data-nav': k,
+    'aria-current': state.page === 'project' && state.view === k ? 'page' : null, onclick: () => switchView(k) }, h('span', { class: 'ellipsis' }, label), h('span', { class: 'nav-badge' }));
   sb.replaceChildren(
-    h('div', { class: 'brand' }, h('img', { class: 'logo', src: '../assets/logo.svg', alt: '' }), 'VG Builder'),
-    h('div', { class: 'side-section' },
-      h('div', { class: 'side-title' }, 'Projects', h('button', { class: 'btn small icon', title: 'Add project', onclick: addProjectDialog }, '+'))),
-    h('div', { class: 'side-list side-section' },
-      state.projects.map((p) => h('button', {
-        class: 'nav-item' + (p.id === state.pid && state.page === 'project' ? ' active' : '') + (p.available ? '' : ' unavailable'),
-        title: p.available ? p.root : `${p.root}\n${p.error || 'Unavailable'}`,
-        onclick: () => openProject(p.id),
-      }, h('span', { class: 'proj-dot', style: `background:${projectColor(p.id)}` }), h('span', { class: 'ellipsis' }, p.name), p.engine ? h('span', { class: 'sub' }, p.engine.split(' ')[0]) : null, issueBadge(p))),
-      state.projects.length ? null : h('div', { class: 'muted', style: 'padding:6px 8px' }, 'No projects yet.')),
-    h('div', { class: 'side-section', style: 'border-top:1px solid var(--line)' },
-      h('div', { class: 'side-title' }, 'This PC'),
-      h('button', { class: 'nav-item' + (state.page === 'installed' ? ' active' : ''), onclick: () => { state.page = 'installed'; render(); } },
-        'Installed engines & tools',
+    h('div', { class: 'side-switch' }, state.projects.length
+      ? h('button', { class: 'switcher', 'data-nav': 'switcher', 'aria-haspopup': 'menu', 'aria-expanded': 'false', title: proj ? proj.root : 'Choose a project', onclick: (e) => projectMenu(e.currentTarget) },
+        h('span', { class: 'proj-dot', style: proj ? `background:${projectColor(proj.id)}` : null }),
+        h('span', { class: 'switcher-text' },
+          h('span', { class: 'switcher-name ellipsis' }, proj ? proj.name : 'Choose a project'),
+          proj && proj.engine ? h('span', { class: 'muted ellipsis' }, proj.engine) : null),
+        h('span', { class: 'chevron', 'aria-hidden': 'true' }))
+      : h('button', { class: 'btn', style: 'width:100%', onclick: () => addProjectDialog() }, 'Add a project')),
+    h('nav', { class: 'side-list', 'aria-label': 'Project pages' }, pages ? VIEW_GROUPS.map(([title, group]) => h('div', { class: 'side-section' },
+      title ? h('div', { class: 'side-title' }, title) : null,
+      group.filter(([k]) => k !== 'builds' || isUnrealProject()).map(([k, label]) => item(k, label)))) : null),
+    h('div', { class: 'side-section side-pc' },
+      h('button', { class: 'nav-item' + (state.page === 'installed' ? ' active' : ''), 'data-nav': 'installed', 'aria-current': state.page === 'installed' ? 'page' : null, title: 'Engines and tools installed on this PC', onclick: () => { state.page = 'installed'; render(); } },
+        h('span', { class: 'ellipsis' }, 'Installed engines & tools'),
         h('span', { class: 'sub' }, state.installedScanning ? '…' : state.installed ? state.installed.items.length : ''))),
     h('div', { class: 'side-foot' },
+      h('img', { class: 'logo', src: '../assets/logo.svg', alt: '' }),
       h('span', { class: 'muted', style: 'flex:1' }, state.appInfo
         ? `v${state.appInfo.version}` + (state.appInfo.installed ? '' : state.appInfo.portable ? ' · portable' : ' · dev')
         : ''),
       updateBadge(),
       storageBadge()),
   );
+  updateNavBadges();
+  if (closePopup && closePopup.anchor.dataset.nav === 'switcher') { // its menu is open
+    closePopup.anchor = sb.querySelector('.switcher') || closePopup.anchor;
+    closePopup.anchor.setAttribute('aria-expanded', 'true');
+  }
+  if (focus) { const el = sb.querySelector(`[data-nav="${focus}"]`); if (el) el.focus({ preventScroll: true }); }
+}
+
+// Issues beside Overview, and your open work beside My work. Edits redraw
+// only the page, so this is also called from there.
+function updateNavBadges() {
+  const proj = state.projects.find((p) => p.id === state.pid);
+  const set = (k, el) => { const box = $(`#sidebar [data-nav="${k}"] .nav-badge`); if (box) box.replaceChildren(...[el].filter(Boolean)); };
+  set('overview', proj && issueBadge(proj));
+  const n = state.meta ? myOpenWork().length + mySections().length : 0;
+  set('mywork', n ? h('span', { class: 'tab-count', title: `${plural(n, 'open item')} assigned to you` }, n) : null);
+}
+
+function projectMenu(anchor) {
+  popupMenu(anchor, [
+    ...state.projects.map((p) => ({ label: p.name, on: p.id === state.pid, off: false, title: p.available ? p.root : `${p.root}\n${p.error || 'Unavailable'}`,
+      before: h('span', { class: 'proj-dot', style: `background:${projectColor(p.id)}` }),
+      after: p.available ? [p.engine ? h('span', { class: 'muted' }, p.engine.split(' ')[0]) : null, issueBadge(p)] : [h('span', { class: 'muted' }, 'Not found')],
+      run: () => openProject(p.id) })),
+    null,
+    { label: 'Add project…', run: () => addProjectDialog() },
+    { label: 'Project settings', off: !state.meta, run: () => switchView('settings') },
+  ], 'Projects');
 }
 
 // ------------------------------------------------------------------- updates
@@ -1217,19 +1252,19 @@ function viewInstalledPage() {
   const groups = {};
   for (const i of items) (groups[i.category] = groups[i.category] || []).push(i);
 
-  const top = h('div', { class: 'topbar' },
+  const top = h('div', { class: 'page-head' },
     h('h1', null, 'Installed engines & tools'),
-    h('span', { class: 'muted' }, inst && inst.at ? `Scanned ${fmtDate(inst.at)}` : 'Not scanned yet'),
     h('div', { class: 'spacer' }),
-    h('input', { type: 'search', id: 'inst-search', placeholder: 'Filter…', style: 'width:200px', value: state.installedQ, oninput: (e) => {
+    inst && inst.at ? h('span', { class: 'muted page-status' }, `Scanned ${fmtDate(inst.at)}`) : null,
+    scanned ? h('input', { type: 'search', id: 'inst-search', placeholder: 'Filter…', 'aria-label': 'Filter', style: 'flex:0 1 180px;min-width:90px', value: state.installedQ, oninput: (e) => {
       state.installedQ = e.target.value;
       renderMain();
       const s = $('#inst-search');
       s.focus();
       s.setSelectionRange(s.value.length, s.value.length);
-    } }),
+    } }) : null,
     h('button', { class: 'btn', onclick: () => manualToolDialog() }, '+ Add manually'),
-    h('button', { class: 'btn primary', disabled: state.installedScanning, onclick: scanInstalled }, state.installedScanning ? 'Scanning…' : 'Scan this PC'));
+    !scanned ? null : h('button', { class: 'btn primary', disabled: state.installedScanning, onclick: scanInstalled }, state.installedScanning ? 'Scanning…' : 'Scan this PC'));
 
   const searchDirs = (inst && inst.searchDirs) || [];
   const searchPanel = h('div', { class: 'panel' },
@@ -1379,17 +1414,31 @@ async function manualToolDialog(existing) {
 // Tabs in groups by job: where things stand, planning the game, making it,
 // shipping it. Project settings is a button in the header.
 const VIEW_GROUPS = [
-  [['overview', 'Overview'], ['mywork', 'My work']],
-  [['design', 'Design Doc'], ['story', 'Story'], ['achievements', 'Achievements']],
-  [['assets', 'Assets'], ['tools', 'Tools'], ['builds', 'Build Watch']],
-  [['credits', 'Credits & Licenses'], ['activity', 'Activity']],
+  ['', [['overview', 'Overview'], ['mywork', 'My work']]],
+  ['Plan', [['design', 'Design Doc'], ['story', 'Story'], ['achievements', 'Achievements']]],
+  ['Build', [['assets', 'Assets'], ['tools', 'Tools'], ['builds', 'Build Watch']]],
+  ['Release', [['credits', 'Credits & Licenses'], ['activity', 'Activity']]],
 ];
-const VIEWS = [...VIEW_GROUPS.flat(), ['settings', 'Project settings']];
+const VIEWS = [...VIEW_GROUPS.flatMap(([, group]) => group), ['settings', 'Project settings']];
 function switchView(k) {
   flushGdd(); flushStory(); flushAchievements();
+  state.page = 'project';
   state.view = k;
   render();
 }
+
+// What each page can do, on the right of its header. Empty pages offer
+// their first step in the page instead.
+const pageActions = {
+  story: () => storyActions(),
+  design: () => designActions(),
+  achievements: () => achActions(),
+  credits: () => exportButton(creditsExports),
+  assets: () => (buildItems().length ? h('button', { class: 'btn', title: 'Track something that isn\'t a file in this folder, such as a marketplace pack or licensed music', onclick: () => externalDialog() }, '+ External asset') : null),
+  tools: () => (state.meta.tools.length ? [
+    h('button', { class: 'btn', title: 'Find tools from the project\'s files, such as project.godot, .uproject and .blend files', onclick: detectDialog }, 'Detect tools'),
+    h('button', { class: 'btn primary', onclick: () => toolDialog() }, '+ Add tool')] : null),
+};
 
 function renderMain() {
   const main = $('#main');
@@ -1407,27 +1456,22 @@ function renderMain() {
     main.replaceChildren(proj && !proj.available ? unavailableScreen(proj) : h('div', { class: 'empty' }, 'Loading…'));
     return;
   }
-  const topbar = h('div', { class: 'topbar' },
-    h('h1', { title: state.meta.name }, state.meta.name),
-    state.meta.engine ? h('span', { class: 'pill' }, state.meta.engine) : null,
-    state.view === 'settings' ? h('span', { class: 'muted' }, 'Project settings') : null,
+  if (state.view === 'builds' && !isUnrealProject()) { state.view = 'overview'; renderSidebar(); }
+  // One row per page: its name, its sections and its actions.
+  const head = h('div', { class: 'page-head' },
+    h('h1', null, Object.fromEntries(VIEWS)[state.view]),
+    state.view === 'story' ? storyTabs() : state.view === 'design' ? designTabs() : null,
     h('div', { class: 'spacer' }),
-    state.scanning ? h('span', { class: 'muted', role: 'status' }, 'Scanning…') : null);
-  if (state.view === 'builds' && !isUnrealProject()) state.view = 'overview';
-  const openMine = myOpenWork().length + mySections().length;
-  const tabs = h('div', { class: 'tabs', role: 'tablist' }, VIEW_GROUPS.map((group, gi) => [
-    gi ? h('span', { class: 'tab-sep', 'aria-hidden': 'true' }) : null,
-    group.filter(([k]) => k !== 'builds' || isUnrealProject()).map(([k, label]) =>
-      h('button', { class: 'tab' + (state.view === k ? ' active' : ''), role: 'tab', 'aria-selected': String(state.view === k), onclick: () => switchView(k) }, label,
-        k === 'mywork' && openMine ? h('span', { class: 'tab-count', title: `${openMine} open item${openMine === 1 ? '' : 's'} assigned to you` }, openMine) : null)),
-  ]).flat());
+    state.scanning ? h('span', { class: 'muted', role: 'status' }, 'Scanning…') : null,
+    pageActions[state.view] ? pageActions[state.view]() : null);
   const content = h('div', { class: 'content' + (['design', 'story', 'achievements'].includes(state.view) ? ' content-gdd' : '') });
   const view = { overview: viewOverview, mywork: viewMyWork, design: viewDesign, story: viewStory, achievements: viewAchievements, assets: viewAssets, tools: viewTools, builds: viewBuildWatch, credits: viewCredits, activity: viewActivity, settings: viewSettings }[state.view];
   content.append(...[].concat(view()).filter((n) => n != null && n !== false)); // append(null) would print "null"
   const prevScroll = main.querySelector('.content') && state.view === main.dataset.view ? main.querySelector('.content').scrollTop : 0;
   main.dataset.view = state.view;
-  main.replaceChildren(topbar, tabs, state.view === 'assets' ? assetToolbar() : '', content);
+  main.replaceChildren(head, state.view === 'assets' && (state.scanning || buildItems().length) ? assetToolbar() : '', content);
   content.scrollTop = prevScroll;
+  updateNavBadges();
 }
 
 function welcome() {
@@ -1548,7 +1592,7 @@ function viewOverview() {
           Object.entries(byStatus).sort((a, b) => b[1] - a[1]).map(([s, n]) =>
             h('div', { class: 'bar-row', style: 'cursor:pointer', onclick: () => goAssets({ status: s || '-' }) },
               h('span', null, STATUSES[s] ? STATUSES[s].label : s), h('div', { class: 'bar' }, h('div', { style: `width:${(n / stMax) * 100}%;background:${s ? (STATUSES[s] || STATUSES['']).color : 'var(--hover-line)'}` })), h('span', { class: 'muted' }, n))),
-          tracked.length ? null : h('div', { class: 'muted' }, 'Select assets in the Assets tab to set their status, tags and source.'))),
+          tracked.length ? null : h('div', { class: 'muted' }, 'Select assets on the Assets page to set their status, tags and source.'))),
       h('div', null,
         h('div', { class: 'panel', id: 'issues-panel' }, h('h3', null, 'Issues'),
           issues.slice(0, 12).map((i) => {
@@ -1624,8 +1668,7 @@ function assetToolbar() {
           renderMain();
         } })),
       h('div', { class: 'segmented', role: 'group', 'aria-label': 'Layout' }, [['grid', 'Grid'], ['list', 'List']].map(([v, label]) =>
-        h('button', { type: 'button', 'aria-pressed': String(state.layout === v), onclick: () => { if (state.layout !== v) { state.layout = v; renderMain(); } } }, label))),
-      h('button', { class: 'btn', title: 'Track something that isn\'t a file in this folder, such as a marketplace pack or licensed music', onclick: () => externalDialog() }, '+ External asset')),
+        h('button', { type: 'button', 'aria-pressed': String(state.layout === v), onclick: () => { if (state.layout !== v) { state.layout = v; renderMain(); } } }, label)))),
     showMore ? h('div', { class: 'tb-group tb-more' },
       select({ '': 'Any origin', thirdparty: 'All third-party', '-': 'Unspecified', ...Object.fromEntries(Object.entries(ORIGINS).filter(([k]) => k)) }, f.origin, { onchange: set('origin'), class: on(f.origin), 'aria-label': 'Origin' }),
       select({ '': 'Any tag', ...Object.fromEntries(allTags().map((t) => [t, '#' + t])) }, f.tag, { onchange: set('tag'), class: on(f.tag), 'aria-label': 'Tag' }),
@@ -1777,10 +1820,16 @@ function viewAssets() {
     state.limit = PAGE;
     renderMain();
   } }, show ? `Show ${hiddenNonArt} code & doc file${hiddenNonArt === 1 ? '' : 's'}` : 'Hide code & docs');
+  if (!state.scanning && !buildItems().length) {
+    return storyEmpty('No files here yet',
+      'Art, audio, models and code in the project folder show up here by themselves. Add tags, status, sources and licenses to them as you go.',
+      ['Open project folder', () => guard(() => api.shell.reveal(state.pid, '.'))],
+      ['track something that isn\'t a file', () => externalDialog()]);
+  }
   if (!items.length) {
     return h('div', { class: 'empty' }, state.scanning ? 'Scanning project…'
       : hiddenNonArt ? ['Only code and doc files here. ', toggleNonArt(true)]
-        : buildItems().length ? 'No assets match the filters.' : 'No files found in this project folder yet.');
+        : 'No assets match the filters.');
   }
   const shown = items.slice(0, state.limit);
   const flags = (it) => {
@@ -1894,7 +1943,7 @@ function tagEditor(tags, onAdd, onRemove) {
 }
 
 function toolChecks(selectedIds, onToggle) {
-  if (!state.meta.tools.length) return h('div', { class: 'muted' }, 'No tools tracked yet. Add them in the Tools tab.');
+  if (!state.meta.tools.length) return h('div', { class: 'muted' }, 'No tools tracked yet. Add them on the Tools page.');
   return h('div', { class: 'tool-checks' }, state.meta.tools.slice().sort((a, b) => a.name.localeCompare(b.name)).map((t) =>
     h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: selectedIds.includes(t.id), onchange: (e) => onToggle(t.id, e.target.checked) }), t.name, t.version ? h('span', { class: 'muted' }, t.version) : null)));
 }
@@ -2096,13 +2145,13 @@ async function relinkDialog(item) {
 // ---------------------------------------------------------------------- tools
 function viewTools() {
   const tools = state.meta.tools.slice().sort((a, b) => (a.category || '').localeCompare(b.category || '') || a.name.localeCompare(b.name));
-  const head = h('div', { class: 'row', style: 'margin-bottom:14px;flex-wrap:wrap' },
-    h('div', { style: 'flex:3' }, h('div', { class: 'muted view-intro' }, 'The engines, apps, plugins, libraries and services used to make this game. Detect tools finds them from the project\'s files, such as project.godot, .uproject and .blend files.')),
-    h('div', { class: 'row', style: 'flex:none' },
-      h('button', { class: 'btn', onclick: detectDialog }, 'Detect tools'),
-      h('button', { class: 'btn primary', onclick: () => toolDialog() }, '+ Add tool')));
-  if (!tools.length) return [head, h('div', { class: 'empty' }, h('h2', null, 'No tools yet'), h('p', null, 'Use "Detect tools" to scan the project, or add them yourself.'))];
-  return [head, h('table', { class: 'list' },
+  if (!tools.length) {
+    return storyEmpty('List what you make the game with',
+      'The engines, apps, plugins, libraries and services behind the game, with their versions and licenses. Detecting looks at the project\'s files, such as project.godot, .uproject and .blend files.',
+      ['Detect tools', () => detectDialog()],
+      ['add one yourself', () => toolDialog()]);
+  }
+  return [h('table', { class: 'list' },
     h('thead', null, h('tr', null, ['Tool', 'Category', 'Version', 'License', 'Cost', 'Used for', 'Assets'].map((c) => h('th', null, c)))),
     h('tbody', { onkeydown: (e) => {
       const i = tools.findIndex((t) => t.id === e.target.dataset.key);
@@ -2355,28 +2404,33 @@ function releaseCheckPanel() {
 }
 
 state.creditsView = uiPref('creditsView', 'preview') === 'markdown' ? 'markdown' : 'preview';
-function viewCredits() {
-  const md = creditsMarkdown();
+function creditsExports() {
   const slug = state.meta.name.replace(/[^\w-]+/g, '_');
   const save = async (name, content) => {
     const p = await guard(() => api.saveFile(name, content));
     if (p) savedToast(p);
   };
   return [
+    { label: 'Credits', hint: '.md', run: () => save(`CREDITS_${slug}.md`, creditsMarkdown()) },
+    { label: 'Copy credits', run: () => guard(() => api.copy(creditsMarkdown())).then(() => toast('Copied')) },
+    null,
+    { label: 'Asset list', hint: '.csv', run: () => save(`${slug}_assets.csv`, assetsCsv()) },
+    { label: 'Tool list', hint: '.csv', run: () => save(`${slug}_tools.csv`, toolsCsv()) },
+  ];
+}
+
+function viewCredits() {
+  const md = creditsMarkdown();
+  return [
     releaseCheckPanel(),
-    h('div', { class: 'row', style: 'margin-bottom:12px;flex-wrap:wrap' },
-      h('div', { style: 'flex:3' }, h('div', { class: 'muted' }, 'Credits are generated from tools and from assets whose origin is a third-party option.')),
-      h('div', { class: 'row', style: 'flex:none' },
-        h('button', { class: 'btn', onclick: () => guard(() => api.copy(md)).then(() => toast('Copied')) }, 'Copy'),
-        h('button', { class: 'btn', onclick: () => save(`CREDITS_${slug}.md`, md) }, 'Export .md'),
-        h('button', { class: 'btn', onclick: () => save(`${slug}_assets.csv`, assetsCsv()) }, 'Assets .csv'),
-        h('button', { class: 'btn', onclick: () => save(`${slug}_tools.csv`, toolsCsv()) }, 'Tools .csv'))),
-    h('div', { class: 'segmented', role: 'group', 'aria-label': 'Credits view', style: 'margin-bottom:10px' }, [['preview', 'Preview'], ['markdown', 'Markdown']].map(([v, label]) =>
+    h('div', { class: 'credits-head' },
+      h('div', { class: 'muted' }, 'Credits are generated from tools and from assets whose origin is a third-party option.'),
+    h('div', { class: 'segmented', role: 'group', 'aria-label': 'Credits view' }, [['preview', 'Preview'], ['markdown', 'Markdown']].map(([v, label]) =>
       h('button', { type: 'button', 'aria-pressed': String(state.creditsView === v), onclick: () => {
         state.creditsView = v;
         setUiPref('creditsView', v);
         renderMain();
-      } }, label))),
+      } }, label)))),
     state.creditsView === 'markdown' ? h('pre', { class: 'credits' }, md) : h('div', { class: 'credits-preview md' }, renderMarkdown(md)),
   ];
 }
@@ -2478,7 +2532,7 @@ function viewMyWork() {
           open.length
             ? h('div', { class: 'work-list' + (due ? ' with-due' : '') }, open.map((it) => workRow(it, 'me')))
             : h('div', { class: 'muted' }, mineAll.length ? 'Everything assigned to you is approved or final.'
-              : ['Nothing is assigned to you yet. In the Assets tab, select assets and set "Assigned to", or click "Me". ',
+              : ['Nothing is assigned to you yet. On the Assets page, select assets and set "Assigned to", or click "Me". ',
                 h('button', { class: 'linklike', onclick: () => { state.view = 'assets'; render(); } }, 'Go to Assets')]),
           !due && open.length ? h('div', { class: 'hint', style: 'margin-top:10px' }, 'Add a date field called "Due" in Project settings to sort this list by deadline.') : null,
           done.length ? h('details', { class: 'work-done' }, h('summary', null, `Approved or final (${done.length})`),
@@ -2782,7 +2836,7 @@ async function addProjectDialog(preset) {
 // state.gdd = { pid, loading, doc, sel, mode: 'edit'|'preview', dirty, savedAt, timer }
 function toolsMarkdown() {
   const tools = state.meta.tools.slice().sort((a, b) => (a.category || '').localeCompare(b.category || '') || a.name.localeCompare(b.name));
-  if (!tools.length) return '- (no tools tracked yet: add them in the Tools tab)';
+  if (!tools.length) return '- (no tools tracked yet: add them on the Tools page)';
   return tools.map((t) => `- **${t.name}**${t.version ? ' ' + t.version : ''}${t.category ? ` (${t.category})` : ''}${t.usedFor ? `: ${t.usedFor}` : ''}`).join('\n');
 }
 function thirdPartyMarkdown() {
@@ -2820,14 +2874,19 @@ async function loadGdd() {
   state.gdd.doc = doc || null;
   state.gdd.savedAt = doc ? doc.updatedAt : null;
   state.gdd.sel = doc && doc.sections[0] ? doc.sections[0].id : null;
-  if (['design', 'mywork', 'overview'].includes(state.view)) renderMain(); // the My work tab counts sections too
+  if (['design', 'mywork', 'overview'].includes(state.view)) renderMain(); // My work counts sections too
 }
 
+function gddSavedText() {
+  const g = state.gdd;
+  if (!g || !g.doc) return '';
+  return g.saving ? 'Saving…' : g.remote ? 'Not saved: choose a version below' : g.dirty ? 'Unsaved changes' : g.savedAt ? `Saved ${new Date(g.savedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : '';
+}
+// Under the text: its length, and how the Markdown copy is doing.
 function gddStatusText() {
   const g = state.gdd;
   if (!g || !g.doc) return '';
   const words = g.doc.sections.reduce((n, s) => n + (s.body.match(/\S+/g) || []).length, 0);
-  const saved = g.saving ? 'Saving…' : g.dirty ? 'Unsaved changes' : g.savedAt ? `Saved ${new Date(g.savedAt).toLocaleTimeString()}` : '';
   const c = state.gddCopy[g.pid];
   const copy = !c ? ''
     : c.state === 'edited' ? ' · Markdown copy paused: the file was edited (see Project settings)'
@@ -2835,11 +2894,13 @@ function gddStatusText() {
         : c.at ? ` · Copy: ${c.display.split(/[\\/]/).pop()} updated ${new Date(c.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : ` · Copy: ${c.display.split(/[\\/]/).pop()}`;
   const tracked = g.doc.sections.filter((s) => s.status).length;
   const done = g.doc.sections.filter((s) => s.status === 'done').length;
-  return `${words.toLocaleString()} words · ${g.doc.sections.length} sections${tracked ? ` (${done} done)` : ''} · ${saved}${copy}`;
+  return `${words.toLocaleString()} words · ${g.doc.sections.length} sections${tracked ? ` (${done} done)` : ''}${copy}`;
 }
 function updateGddStatus() {
   const el = $('#gdd-status');
   if (el) el.textContent = gddStatusText();
+  const saved = $('#gdd-saved');
+  if (saved) saved.textContent = gddSavedText();
 }
 
 // Mark the document changed and save shortly after typing stops.
@@ -3010,6 +3071,34 @@ function gddRemoteBanner() {
 setInterval(gddCheckRemote, 15e3);
 window.addEventListener('focus', () => setTimeout(gddCheckRemote, 300));
 
+const openGdd = () => (state.gdd && state.gdd.pid === state.pid && !state.gdd.loading && state.gdd.doc ? state.gdd : null);
+function designTabs() {
+  const g = openGdd();
+  if (!g) return null;
+  const tab = (preview, label) => h('button', { class: 'tab' + ((g.mode === 'preview') === preview ? ' active' : ''), role: 'tab', 'aria-selected': String((g.mode === 'preview') === preview), onclick: () => {
+    if (preview) flushGdd();
+    g.mode = preview ? 'preview' : 'edit';
+    renderMain();
+  } }, label);
+  return h('div', { class: 'tabs', role: 'tablist', 'aria-label': 'Design Doc' }, tab(false, 'Write'), tab(true, 'Preview'));
+}
+function designActions() {
+  const g = openGdd();
+  if (!g) return null;
+  return [
+    h('span', { class: 'muted page-status', id: 'gdd-saved', role: 'status' }, gddSavedText()),
+    h('button', { class: 'btn', title: 'Import notes from Obsidian', onclick: () => importObsidianDialog() }, 'Import…'),
+    exportButton(() => [
+      { label: 'Design doc', hint: '.md', run: async () => {
+        flushGdd();
+        const p = await guard(() => api.saveFile(`${state.meta.name.replace(/[^\w-]+/g, '_')}_GDD.md`, gddMarkdown(g.doc)));
+        if (p) savedToast(p);
+      } },
+      { label: 'Copy as Markdown', run: () => guard(() => api.copy(gddMarkdown(g.doc))).then(() => toast('Copied as Markdown')) },
+    ]),
+  ];
+}
+
 function viewDesign() {
   if (!state.gdd || state.gdd.pid !== state.pid) {
     loadGdd();
@@ -3020,20 +3109,20 @@ function viewDesign() {
 
   // No document yet: pick a template.
   if (!g.doc) {
-    return h('div', { style: 'max-width:760px;margin:30px auto' },
-      h('h2', { style: 'margin-top:0' }, 'Game Design Document'),
-      h('p', { class: 'muted' }, `Write down what ${state.meta.name} is: the pitch, mechanics, story, art direction and scope. It is saved inside the project folder (.vgbuilder/gdd.json) and can be exported as Markdown.`),
+    return h('div', { class: 'story-solo' }, h('div', { class: 'story-start wide' },
+      h('h2', null, 'Start your design doc'),
+      h('p', { class: 'muted' }, `Write down what ${state.meta.name} is: the pitch, mechanics, story, art direction and scope. It is saved inside the project folder (.vgbuilder/gdd.json) and can be exported as Markdown. Pick a starting point:`),
       h('div', { class: 'cards' }, Object.entries(GDD_TEMPLATES).map(([k, t]) =>
-        h('div', { class: 'card', style: 'cursor:pointer', onclick: () => {
+        h('button', { class: 'card quick-card', onclick: () => {
           g.doc = gddFromTemplate(k);
           g.sel = g.doc.sections[0].id;
           gddChanged();
           renderMain();
         } }, h('div', { style: 'font-weight:600;margin-bottom:4px' }, t.label), h('div', { class: 'lbl' }, t.desc), h('div', { class: 'lbl', style: 'margin-top:6px' }, plural(t.sections.length, 'section')))),
-        h('div', { class: 'card', style: 'cursor:pointer', onclick: () => importObsidianDialog() },
+        h('button', { class: 'card quick-card', onclick: () => importObsidianDialog() },
           h('div', { style: 'font-weight:600;margin-bottom:4px' }, 'Import from Obsidian'),
           h('div', { class: 'lbl' }, 'Bring in a design doc you already wrote: one note, several notes, or a whole vault.'),
-          h('div', { class: 'lbl', style: 'margin-top:6px' }, 'Markdown (.md)'))));
+          h('div', { class: 'lbl', style: 'margin-top:6px' }, 'Markdown (.md)')))));
   }
 
   const doc = g.doc;
@@ -3058,8 +3147,6 @@ function viewDesign() {
     restructure();
     setTimeout(() => { const t = $('#gdd-sec-title'); if (t) { t.focus(); t.select(); } });
   };
-  const slug = state.meta.name.replace(/[^\w-]+/g, '_');
-
   const outline = h('div', { class: 'gdd-outline' },
     h('div', { class: 'side-title' }, 'Sections', h('button', { class: 'btn small icon', title: 'Add section after the current one', onclick: addSection }, '+')),
     doc.sections.map((s, i) => h('div', { class: 'gdd-sec' + (s.id === g.sel ? ' active' : ''), 'data-sid': s.id, onclick: () => {
@@ -3080,19 +3167,6 @@ function viewDesign() {
         h('button', { class: 'btn icon small', title: 'Move down', onclick: (e) => { e.stopPropagation(); move(i, 1); } }, '↓')))));
 
   const titleInput = h('input', { type: 'text', class: 'gdd-doc-title', value: doc.title, placeholder: 'Document title', oninput: (e) => { doc.title = e.target.value; gddChanged(); } });
-  const toolbar = h('div', { class: 'row gdd-toolbar' },
-    h('div', { class: 'seg' },
-      h('button', { class: 'btn small' + (g.mode === 'edit' ? ' primary' : ''), onclick: () => { g.mode = 'edit'; renderMain(); } }, 'Write'),
-      h('button', { class: 'btn small' + (g.mode === 'preview' ? ' primary' : ''), onclick: () => { flushGdd(); g.mode = 'preview'; renderMain(); } }, 'Preview')),
-    h('div', { style: 'flex:1' }),
-    h('button', { class: 'btn small', title: 'Import notes from Obsidian', onclick: () => importObsidianDialog() }, 'Import…'),
-    h('button', { class: 'btn small', onclick: () => guard(() => api.copy(gddMarkdown(doc))).then(() => toast('Copied as Markdown')) }, 'Copy'),
-    h('button', { class: 'btn small', onclick: async () => {
-      flushGdd();
-      const p = await guard(() => api.saveFile(`${slug}_GDD.md`, gddMarkdown(doc)));
-      if (p) savedToast(p);
-    } }, 'Export .md'));
-
   let editor;
   if (g.mode === 'preview') {
     // The document title is already shown in the title field above.
@@ -3187,7 +3261,7 @@ function viewDesign() {
   return h('div', { class: 'gdd' },
     outline,
     h('div', { class: 'gdd-main' },
-      titleInput, toolbar,
+      titleInput,
       h('div', { id: 'gdd-remote' }, gddRemoteBanner()),
       editor,
       h('div', { class: 'muted gdd-status', id: 'gdd-status' }, gddStatusText())));

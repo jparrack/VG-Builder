@@ -98,11 +98,7 @@ function flushStory(opts = {}) {
 function storyStatusText() {
   const st = state.story;
   if (!st || !st.data) return '';
-  const d = st.data;
-  const scenes = d.outline.filter((b) => b.level === 2);
-  const done = scenes.filter((b) => b.status === 'done').length;
-  const saved = st.saving ? 'Saving…' : st.remote ? 'Not saved: choose a version above' : st.dirty ? 'Unsaved changes' : st.savedAt ? `Saved ${new Date(st.savedAt).toLocaleTimeString()}` : '';
-  return [plural(d.entries.length, 'entry', 'entries'), `${done}/${scenes.length} scenes done`, plural(d.timeline.length, 'event'), plural(d.graphs.length, 'graph'), saved].filter(Boolean).join(' · ');
+  return st.saving ? 'Saving…' : st.remote ? 'Not saved: choose a version below' : st.dirty ? 'Unsaved changes' : st.savedAt ? `Saved ${new Date(st.savedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : '';
 }
 function updateStoryStatus() {
   const el = $('#story-status');
@@ -296,6 +292,46 @@ function storyInput(obj, key, attrs = {}, after) {
 }
 
 // ------------------------------------------------------------------- view
+// The page header's part: the sections, whether it's saved, and Export.
+function storyTabs() {
+  const st = storyOf(state.pid);
+  if (!st || st.loading) return null;
+  st.sub = st.sub || (STORY_PARTS[uiPref('storyPart', 'bible')] ? uiPref('storyPart', 'bible') : 'bible');
+  const d = st.data;
+  const count = { bible: d.entries.length, outline: d.outline.length, script: d.outline.filter((b) => b.level === 2 && hasScript(b)).length, timeline: d.timeline.length, dialogue: d.graphs.length };
+  return h('div', { class: 'tabs', role: 'tablist', 'aria-label': 'Story' }, Object.entries(STORY_PARTS).map(([k, label]) =>
+    h('button', { class: 'tab' + (st.sub === k ? ' active' : ''), role: 'tab', 'aria-selected': String(st.sub === k), onclick: () => { st.sub = k; setUiPref('storyPart', k); renderMain(); } }, label,
+      h('span', { class: 'story-nav-count' }, count[k] || ''))));
+}
+function storyActions() {
+  const st = storyOf(state.pid);
+  if (!st || st.loading) return null;
+  const d = st.data;
+  const any = d.entries.length || d.outline.length || d.timeline.length || d.graphs.length;
+  return [
+    h('span', { class: 'muted page-status', id: 'story-status', role: 'status' }, storyStatusText()),
+    any ? exportButton(storyExports) : null,
+  ];
+}
+function storyExports() {
+  const st = state.story;
+  const d = st.data;
+  const slug = (s) => (s || 'untitled').replace(/[^\w-]+/g, '_');
+  const save = async (name, text) => {
+    flushStory();
+    const p = await guard(() => api.saveFile(`${slug(state.meta.name)}_${name}`, text));
+    if (p) savedToast(p);
+  };
+  const g = st.sub === 'dialogue' && d.graphs.find((x) => x.id === st.sel.graph);
+  const nums = outlineNumbers(d.outline);
+  return [
+    ...(g ? [{ label: `This ${g.kind} for your engine`, hint: '.json', run: () => save(`${slug(g.name)}.json`, JSON.stringify(graphExport(d, g), null, 2)) }, null] : []),
+    { label: 'Script for screenwriting apps', hint: '.fountain', off: !d.outline.some((b) => b.level === 2 && hasScript(b)),
+      run: () => save('Script.fountain', scriptDocument(state.meta.name, d, d.outline.map((b, i) => `${outlineLabel(b, nums[i])}: ${blockTitle(b)}`))) },
+    { label: 'Story bible, outline and timeline', hint: '.md', run: () => save('Story.md', storyMarkdown(d)) },
+  ];
+}
+
 function viewStory() {
   let st = storyOf(state.pid);
   if (!st) {
@@ -303,25 +339,19 @@ function viewStory() {
     return h('div', { class: 'empty' }, 'Loading…');
   }
   if (st.loading) return h('div', { class: 'empty' }, 'Loading…');
-  st.sub = st.sub || (STORY_PARTS[uiPref('storyPart', 'bible')] ? uiPref('storyPart', 'bible') : 'bible');
   const d = st.data;
-  const nav = h('div', { class: 'row story-nav' },
-    h('div', { class: 'seg', role: 'tablist', 'aria-label': 'Story Builder' }, Object.entries(STORY_PARTS).map(([k, label]) =>
-      h('button', { class: 'btn small' + (st.sub === k ? ' current' : ''), role: 'tab', 'aria-selected': String(st.sub === k), onclick: () => { st.sub = k; setUiPref('storyPart', k); renderMain(); } }, label,
-        h('span', { class: 'story-nav-count' }, { bible: d.entries.length, outline: d.outline.length, script: d.outline.filter((b) => b.level === 2 && hasScript(b)).length, timeline: d.timeline.length, dialogue: d.graphs.length }[k] || '')))),
-    h('div', { style: 'flex:1' }),
-    h('button', { class: 'btn small', title: 'Story bible, outline and timeline as a Markdown file', onclick: async () => {
-      flushStory();
-      const p = await guard(() => api.saveFile(`${state.meta.name.replace(/[^\w-]+/g, '_')}_Story.md`, storyMarkdown(d)));
-      if (p) savedToast(p);
-    } }, 'Export .md'));
   const part = { bible: viewBible, outline: viewOutline, script: viewScript, timeline: viewTimeline, dialogue: viewDialogue }[st.sub](st, d);
   return h('div', { class: 'story' },
-    nav,
     h('div', { id: 'story-remote' }, storyBanner()),
-    h('div', { class: 'story-part story-' + st.sub }, part),
-    h('div', { class: 'muted gdd-status story-status', id: 'story-status' }, storyStatusText()));
+    h('div', { class: 'story-part story-' + st.sub }, part));
 }
+
+// Nothing here yet: what this part is for, and one way to start.
+const storyEmpty = (title, text, primary, ...others) => h('div', { class: 'story-solo' }, h('div', { class: 'story-start' },
+  h('h2', null, title),
+  h('p', { class: 'muted' }, text),
+  h('button', { class: 'btn primary', onclick: primary[1] }, primary[0]),
+  others.length ? h('div', { class: 'story-start-more muted' }, 'Or ', others.map(([label, fn], i) => [i ? (i === others.length - 1 ? ' or ' : ', ') : null, h('button', { class: 'linklike', onclick: fn }, label)])) : null));
 
 // Two panes: a list on the left, the selected item's editor on the right.
 function storyPanes(list, editor) {
@@ -394,11 +424,10 @@ function viewBible(st, d) {
   ];
 
   if (!d.entries.length) {
-    return storyPanes(list, h('div', { class: 'story-start' },
-      h('h2', null, 'The story bible'),
-      h('p', { class: 'muted' }, 'Keep everyone and everything in your story in one place: who they are, how they connect, and the art, models and voice lines that bring them to life.'),
-      h('div', { class: 'row', style: 'flex-wrap:wrap;gap:8px' }, Object.entries(STORY_TYPES).map(([k, t]) =>
-        h('button', { class: 'btn' + (k === 'character' ? ' primary' : ''), style: 'flex:none', onclick: () => add(k) }, k === 'item' ? 'Add an item' : k === 'lore' ? 'Add lore' : `Add a ${t.one.toLowerCase()}`)))));
+    return storyEmpty('Start your story bible',
+      'Keep everyone and everything in your story in one place: who they are, how they connect, and the art, models and voice lines that bring them to life.',
+      ['Add a character', () => add('character')],
+      ['a location', () => add('location')], ['a faction', () => add('faction')], ['an item', () => add('item')], ['some lore', () => add('lore')]);
   }
   if (!sel) return storyPanes(list, h('div', { class: 'empty' }, 'Choose an entry.'));
   return storyPanes(list, entryEditor(st, d, sel));
@@ -542,21 +571,19 @@ function viewOutline(st, d) {
     rows.length ? h('div', { class: 'muted story-hint' }, 'Drag a row to move it, with everything inside it. Alt+↑/↓ also moves the focused row.') : null)];
 
   if (!o.length) {
-    return storyPanes(list, h('div', { class: 'story-start' },
-      h('h2', null, 'The outline'),
-      h('p', { class: 'muted' }, 'Lay out the story in the order the player experiences it: acts, chapters and scenes. Mark each scene as an idea, a draft or done, and note who\'s in it, where it happens and what assets it needs.'),
-      h('div', { class: 'row', style: 'gap:8px' },
-        h('button', { class: 'btn primary', style: 'flex:none', onclick: () => {
-          o.push(
-            { id: newId(), level: 0, title: 'Setup', summary: '', status: 'idea', entries: [], assets: [], graph: '' },
-            { id: newId(), level: 2, title: 'Opening scene', summary: '', status: 'idea', entries: [], assets: [], graph: '' },
-            { id: newId(), level: 0, title: 'Confrontation', summary: '', status: 'idea', entries: [], assets: [], graph: '' },
-            { id: newId(), level: 0, title: 'Resolution', summary: '', status: 'idea', entries: [], assets: [], graph: '' });
-          st.sel.outline = o[1].id;
-          storyChanged();
-          renderMain();
-        } }, 'Start with three acts'),
-        h('button', { class: 'btn', style: 'flex:none', onclick: () => add(2) }, 'Add a scene'))));
+    return storyEmpty('Outline your story',
+      'Lay it out in the order the player experiences it: acts, chapters and scenes. Mark each scene as an idea, a draft or done, and note who\'s in it, where it happens and what assets it needs.',
+      ['Start with three acts', () => {
+        o.push(
+          { id: newId(), level: 0, title: 'Setup', summary: '', status: 'idea', entries: [], assets: [], graph: '' },
+          { id: newId(), level: 2, title: 'Opening scene', summary: '', status: 'idea', entries: [], assets: [], graph: '' },
+          { id: newId(), level: 0, title: 'Confrontation', summary: '', status: 'idea', entries: [], assets: [], graph: '' },
+          { id: newId(), level: 0, title: 'Resolution', summary: '', status: 'idea', entries: [], assets: [], graph: '' });
+        st.sel.outline = o[1].id;
+        storyChanged();
+        renderMain();
+      }],
+      ['add a single scene', () => add(2)]);
   }
   if (!sel) return storyPanes(list, h('div', { class: 'empty' }, 'Choose an act, chapter or scene.'));
   return storyPanes(list, blockEditor(st, d, sel, nums[o.indexOf(sel)], shift));
@@ -592,7 +619,7 @@ function blockEditor(st, d, b, num, shift) {
       } }, 'Delete')),
     storyInput(b, 'title', { id: 'story-block-title', class: 'story-title-input', placeholder: `${LEVELS[b.level]} title`, 'aria-label': 'Title' }, relabel),
     b.level === 2 ? h('div', { class: 'seg story-status-seg', role: 'radiogroup', 'aria-label': 'Status' }, Object.entries(SCENE_STATUS).map(([k, label]) =>
-      h('button', { class: 'btn small' + (b.status === k ? ' primary' : ''), role: 'radio', 'aria-checked': String(b.status === k), onclick: () => { b.status = k; storyChanged(); renderMain(); } }, label)),
+      h('button', { class: 'btn small' + (b.status === k ? ' current' : ''), role: 'radio', 'aria-checked': String(b.status === k), onclick: () => { b.status = k; storyChanged(); renderMain(); } }, label)),
       h('button', { class: 'btn small', style: 'margin-left:12px', onclick: () => { st.sub = 'script'; st.scriptRead = false; renderMain(); } }, hasScript(b) ? 'Open script' : 'Write script')) : null,
     h('label', { class: 'field' }, h('span', null, b.level === 2 ? 'What happens' : 'Summary'),
       storyInput(b, 'summary', { multiline: true, class: 'story-body', spellcheck: 'true', placeholder: b.level === 2 ? 'What the player sees and does, what changes by the end of the scene…' : 'What this part of the story is about.' })),
@@ -674,8 +701,8 @@ function viewTimeline(st, d) {
     h('div', { class: 'story-outline-head' },
       h('div', { class: 'row', style: 'gap:6px' },
         h('div', { class: 'seg', role: 'radiogroup', 'aria-label': 'Order' },
-          h('button', { class: 'btn small' + (!player ? ' primary' : ''), role: 'radio', 'aria-checked': String(!player), title: 'When things happen in the world', onclick: () => { st.order = 'world'; renderMain(); } }, 'World order'),
-          h('button', { class: 'btn small' + (player ? ' primary' : ''), role: 'radio', 'aria-checked': String(player), title: 'When the player finds out, by the scene that reveals each event', onclick: () => { st.order = 'player'; renderMain(); } }, 'Player order')),
+          h('button', { class: 'btn small' + (!player ? ' current' : ''), role: 'radio', 'aria-checked': String(!player), title: 'When things happen in the world', onclick: () => { st.order = 'world'; renderMain(); } }, 'World order'),
+          h('button', { class: 'btn small' + (player ? ' current' : ''), role: 'radio', 'aria-checked': String(player), title: 'When the player finds out, by the scene that reveals each event', onclick: () => { st.order = 'player'; renderMain(); } }, 'Player order')),
         h('div', { style: 'flex:1' }),
         h('button', { class: 'btn small primary', style: 'flex:none', onclick: add }, '+ Event'))),
     h('div', { class: 'story-items story-timeline' }, shown.map(card),
@@ -683,10 +710,9 @@ function viewTimeline(st, d) {
       t.length ? h('div', { class: 'muted story-hint' }, player ? 'Player order follows the outline. Set "Revealed in" on an event to place it.' : 'Drag an event to move it in time. Alt+↑/↓ also moves the focused event.') : h('div', { class: 'muted story-list-empty' }, 'No events yet.')),
   ];
   if (!t.length) {
-    return storyPanes(list, h('div', { class: 'story-start' },
-      h('h2', null, 'The timeline'),
-      h('p', { class: 'muted' }, 'The history of your world, in the order things happened: wars, births, betrayals. Link each event to the scene that reveals it, then switch to Player order to see what the player learns, and when.'),
-      h('button', { class: 'btn primary', onclick: add }, 'Add the first event')));
+    return storyEmpty('Build your world\'s timeline',
+      'The history of your world, in the order things happened: wars, births, betrayals. Link each event to the scene that reveals it, then switch to Player order to see what the player learns, and when.',
+      ['Add the first event', add]);
   }
   if (!sel) return storyPanes(list, h('div', { class: 'empty' }, 'Choose an event.'));
   const relabel = () => {
@@ -771,12 +797,10 @@ function viewDialogue(st, d) {
       : h('div', { class: 'muted story-list-empty' }, 'No dialogue or quests yet.')),
   ];
   if (!g) {
-    return storyPanes(list, h('div', { class: 'story-start' },
-      h('h2', null, 'Dialogue and quests'),
-      h('p', { class: 'muted' }, 'Map out conversations and quests as boxes and arrows: lines, player choices, checks like "has the key", and effects like "met Mira". Play them through to test the flow, and export them as JSON for your engine.'),
-      h('div', { class: 'row', style: 'gap:8px' },
-        h('button', { class: 'btn primary', style: 'flex:none', onclick: () => add('dialogue') }, 'New dialogue'),
-        h('button', { class: 'btn', style: 'flex:none', onclick: () => add('quest') }, 'New quest'))));
+    return storyEmpty('Map out dialogue and quests',
+      'Draw conversations and quests as boxes and arrows: lines, player choices, checks like "has the key", and effects like "met Mira". Play them through to test the flow, and export them as JSON for your engine.',
+      ['New dialogue', () => add('dialogue')],
+      ['start a quest', () => add('quest')]);
   }
   return [h('div', { class: 'story-list' }, list), graphEditor(st, d, g)];
 }
@@ -959,7 +983,6 @@ function graphEditor(st, d, g) {
       if (el) el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
     });
   };
-  const slug = (s) => (s || 'untitled').replace(/[^\w-]+/g, '_');
   const toolbar = h('div', { class: 'row graph-toolbar' },
     storyInput(g, 'name', { id: 'story-graph-name', class: 'graph-name', placeholder: g.kind === 'quest' ? 'Quest name' : 'Conversation name', 'aria-label': 'Name' }, () => {
       const el = $(`.story-item[data-gid="${CSS.escape(g.id)}"] .story-item-name`);
@@ -969,11 +992,6 @@ function graphEditor(st, d, g) {
     ['line', 'choice', 'check', 'set', 'end'].map((t) => h('button', { class: 'btn small', style: 'flex:none', title: NODE_HELP[t], onclick: () => addNode(t) }, labels[t])),
     h('div', { style: 'flex:none;width:8px' }),
     h('button', { class: 'btn small primary', style: 'flex:none', onclick: () => playGraph(d, g) }, 'Play'),
-    h('button', { class: 'btn small', style: 'flex:none', title: 'Save as JSON for your engine', onclick: async () => {
-      flushStory();
-      const p = await guard(() => api.saveFile(`${slug(state.meta.name)}_${slug(g.name)}.json`, JSON.stringify(graphExport(d, g), null, 2)));
-      if (p) savedToast(p);
-    } }, 'Export JSON'),
     h('button', { class: 'btn small danger', style: 'flex:none', onclick: async () => {
       if (!(await confirmBox(`Delete ${g.kind}`, `Delete "${g.name || 'Untitled'}" and all its boxes and arrows?`, 'Delete'))) return;
       d.graphs = d.graphs.filter((x) => x !== g);

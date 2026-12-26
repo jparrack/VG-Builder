@@ -33,6 +33,55 @@ async function checkForUpdates() {
   else toast(`You have the latest version (${u.current}).`);
 }
 
+// A menu under a button. items: { label, run, off, on, hint, title, before, after }, or null for a line.
+// closePopup.anchor is the button; a redraw that replaces the button updates it.
+let closePopup = null;
+function popupMenu(anchor, items, label) {
+  const again = closePopup && closePopup.anchor === anchor;
+  if (closePopup) closePopup();
+  if (again) return; // a second click closes it
+  const list = () => [...menu.querySelectorAll('.menu-item')];
+  const close = (refocus) => {
+    menu.remove();
+    document.removeEventListener('mousedown', outside, true);
+    window.removeEventListener('blur', close);
+    window.removeEventListener('resize', close);
+    const btn = close.anchor;
+    btn.setAttribute('aria-expanded', 'false');
+    closePopup = null;
+    if (refocus === true && btn.isConnected) btn.focus();
+  };
+  const outside = (e) => { if (!menu.contains(e.target) && !close.anchor.contains(e.target)) close(); };
+  const menu = h('div', { class: 'menu popup', role: 'menu', 'aria-label': label, onkeydown: (e) => {
+    e.stopPropagation();
+    const all = list();
+    const i = all.indexOf(document.activeElement);
+    const to = { ArrowDown: (i + 1) % all.length, ArrowUp: (i <= 0 ? all.length : i) - 1, Home: 0, End: all.length - 1 }[e.key];
+    if (to != null) { e.preventDefault(); all[to].focus(); }
+    else if (e.key === 'Escape' || e.key === 'Tab') { e.preventDefault(); close(true); }
+  } }, items.map((x) => (x
+    ? h('button', { class: 'menu-item', role: x.on == null ? 'menuitem' : 'menuitemradio', 'aria-checked': x.on == null ? null : String(!!x.on), tabindex: '-1', title: x.title, 'aria-disabled': x.off ? 'true' : null,
+      onmouseenter: (e) => e.currentTarget.focus({ preventScroll: true }), onclick: () => { if (!x.off) { close(true); x.run(); } } },
+    x.before, h('span', { class: 'menu-label ellipsis' }, x.label), x.after, x.hint ? h('kbd', null, x.hint) : null)
+    : h('div', { class: 'menu-sep', role: 'separator' }))));
+  document.body.append(menu);
+  const r = anchor.getBoundingClientRect();
+  menu.style.minWidth = `${Math.max(220, r.width)}px`;
+  menu.style.left = `${Math.max(8, Math.min(r.left, window.innerWidth - menu.offsetWidth - 8))}px`;
+  menu.style.top = `${r.bottom + 4}px`;
+  menu.style.maxHeight = `${window.innerHeight - r.bottom - 16}px`;
+  anchor.setAttribute('aria-expanded', 'true');
+  document.addEventListener('mousedown', outside, true);
+  window.addEventListener('blur', close);
+  window.addEventListener('resize', close);
+  closePopup = close;
+  closePopup.anchor = anchor;
+  (menu.querySelector('[aria-checked="true"]') || list()[0]).focus();
+}
+
+// A page's Export button: every format it can save, in one menu.
+const exportButton = (items) => h('button', { class: 'btn', 'aria-haspopup': 'menu', 'aria-expanded': 'false', onclick: (e) => popupMenu(e.currentTarget, items(), 'Export') }, 'Export', h('span', { class: 'chevron', 'aria-hidden': 'true' }));
+
 (function menuBar() {
   const bar = $('#menubar');
   const names = Object.keys(MENUS);

@@ -138,7 +138,7 @@ function scriptDocument(title, d, labels) {
 if (typeof module !== 'undefined') module.exports = { scriptToFountain, fountainToScript, scriptLinesOf, renameInScripts, scriptDocument, headingParts, speakerName };
 
 // ------------------------------------------------------------------- view
-/* global $, h, state, api, guard, plural, toast, newId, savedToast, renderMain, storyPanes, storyChanged, flushStory, storyInput, outlineNumbers, outlineLabel, blockTitle, blockEnd, SCENE_STATUS */
+/* global $, h, state, api, guard, plural, toast, newId, savedToast, renderMain, storyPanes, storyEmpty, storyChanged, flushStory, storyInput, outlineNumbers, outlineLabel, blockTitle, blockEnd, SCENE_STATUS */
 const SCRIPT_NEXT = { heading: 'action', action: 'action', character: 'dialogue', paren: 'dialogue', dialogue: 'character', transition: 'action' };
 const SCRIPT_TAB = ['action', 'character', 'paren', 'dialogue', 'transition', 'heading'];
 const SCRIPT_HINT = { heading: 'INT. PLACE - DAY', action: 'What the player sees and hears', character: 'Character', paren: 'how they say it', dialogue: 'What they say', transition: 'CUT TO:' };
@@ -173,13 +173,7 @@ function viewScript(st, d) {
     h('div', { class: 'story-outline-head' },
       h('div', { class: 'row', style: 'gap:6px;flex-wrap:wrap' },
         h('button', { class: 'btn small primary', style: 'flex:none', title: 'Add a scene after this one', onclick: add }, '+ Scene'),
-        h('button', { class: 'btn small' + (st.scriptRead ? ' current' : ''), style: 'flex:none', 'data-written': '', disabled: !written, 'aria-pressed': String(!!st.scriptRead), title: 'The whole script in play order', onclick: () => { st.scriptRead = !st.scriptRead; renderMain(); } }, 'Read all'),
-        h('button', { class: 'btn small', style: 'flex:none', 'data-written': '', disabled: !written, title: 'Save the whole script as a Fountain file, which screenwriting apps can open', onclick: async () => {
-          flushStory();
-          const text = scriptDocument(state.meta.name, d, o.map((b, i) => `${outlineLabel(b, nums[i])}: ${blockTitle(b)}`));
-          const p = await guard(() => api.saveFile(`${state.meta.name.replace(/[^\w-]+/g, '_')}_Script.fountain`, text));
-          if (p) savedToast(p);
-        } }, 'Export')),
+        h('button', { class: 'btn small' + (st.scriptRead ? ' current' : ''), style: 'flex:none', 'data-written': '', hidden: !written, 'aria-pressed': String(!!st.scriptRead), title: 'The whole script in play order', onclick: () => { st.scriptRead = !st.scriptRead; renderMain(); } }, 'Read all')),
       scenes.length ? h('div', { class: 'muted', style: 'font-size:12px', id: 'script-written' }, scriptProgress(d)) : null),
     h('div', { class: 'story-items story-rows' }, o.map((b, i) => (b.level < 2
       ? h('div', { class: `script-group lvl-${b.level}` }, `${outlineLabel(b, nums[i])}: ${blockTitle(b)}`)
@@ -189,10 +183,9 @@ function viewScript(st, d) {
         h('span', { class: 'muted story-item-meta' }, scriptMeta(b)))))),
   ];
   if (!sel) {
-    return storyPanes(list, h('div', { class: 'story-start' },
-      h('h2', null, 'The script'),
-      h('p', { class: 'muted' }, 'Write your scenes and cutscenes line by line: what happens, who speaks, and what they say. Each scene in the outline has its own page here, and names come from the story bible.'),
-      h('button', { class: 'btn primary', style: 'flex:none', onclick: add }, 'Write the first scene')));
+    return storyEmpty('Write your script',
+      'Write scenes and cutscenes line by line: what happens, who speaks, and what they say. Each scene in your outline gets its own page, and names come from the story bible.',
+      ['Write the first scene', add]);
   }
   if (st.scriptRead && written) return storyPanes(list, scriptReader(d, nums, open));
   st.scriptRead = false;
@@ -220,7 +213,7 @@ function scriptScene(st, d, b, num) {
     if (m) m.textContent = scriptMeta(b);
     if ($('#script-written')) $('#script-written').textContent = scriptProgress(d);
     const any = d.outline.some((x) => x.level === 2 && hasScript(x));
-    document.querySelectorAll('[data-written]').forEach((x) => { x.disabled = !any; });
+    document.querySelectorAll('[data-written]').forEach((x) => { x.hidden = !any; });
   });
   return h('div', { class: 'story-form' },
     h('div', { class: 'row story-form-head' },
@@ -233,7 +226,7 @@ function scriptScene(st, d, b, num) {
       if (el) el.textContent = blockTitle(b);
     }),
     h('div', { class: 'seg story-status-seg', role: 'radiogroup', 'aria-label': 'Status' }, Object.entries(SCENE_STATUS).map(([k, label]) =>
-      h('button', { class: 'btn small' + (b.status === k ? ' primary' : ''), role: 'radio', 'aria-checked': String(b.status === k), onclick: () => { b.status = k; storyChanged(); renderMain(); } }, label))),
+      h('button', { class: 'btn small' + (b.status === k ? ' current' : ''), role: 'radio', 'aria-checked': String(b.status === k), onclick: () => { b.status = k; storyChanged(); renderMain(); } }, label))),
     b.summary.trim() ? h('details', { class: 'script-summary' }, h('summary', null, 'What happens'), h('div', { class: 'muted' }, b.summary.trim())) : null,
     editor);
 }

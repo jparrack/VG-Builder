@@ -329,7 +329,7 @@ function sectionMetaRow(sec, onChange, names, me) {
       h('datalist', { id: 'dl-section-people' }, (names || []).map((n) => h('option', { value: n })))),
     h('div', { class: 'seg', role: 'radiogroup', 'aria-label': 'Section status' },
       [['', 'Not started'], ...Object.entries(SECTION_STATUS)].map(([k, label]) =>
-        h('button', { class: 'btn small' + ((sec.status || '') === k ? ' primary' : ''), type: 'button', role: 'radio', 'aria-checked': String((sec.status || '') === k), onclick: () => set('status', k) }, label))),
+        h('button', { class: 'btn small' + ((sec.status || '') === k ? ' current' : ''), type: 'button', role: 'radio', 'aria-checked': String((sec.status || '') === k), onclick: () => set('status', k) }, label))),
     h('label', { class: 'gdd-meta-field' }, h('span', null, 'Due'),
       h('input', { type: 'date', value: sec.due || '', 'aria-label': 'Due date', onchange: (e) => set('due', e.target.value) })));
 }

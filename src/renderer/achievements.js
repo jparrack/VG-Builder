@@ -172,7 +172,7 @@ function pickStoryRefs(current) {
   const body = groups.length
     ? h('div', { class: 'story-pick-list' }, groups.map(([label, rows]) => [h('div', { class: 'story-group', style: 'padding-left:10px' }, label),
       rows.map(([id, text]) => h('label', { class: 'story-pick-row' }, h('input', { type: 'checkbox', checked: chosen.has(id), onchange: (e) => { if (e.target.checked) chosen.add(id); else chosen.delete(id); } }), h('span', { class: 'ellipsis' }, text)))]))
-    : h('p', { class: 'muted' }, 'The Story tab is empty. Add quests, scenes or characters there first.');
+    : h('p', { class: 'muted' }, 'There\'s nothing in the story yet. Add quests, scenes or characters there first.');
   return modal({ title: 'Link to the story', body, actions: [{ label: 'Cancel', value: null }, { label: 'Done', primary: true, onClick: () => [...chosen] }] });
 }
 // Achievements linked to a story item (for the Story tab).
@@ -226,19 +226,26 @@ function viewAchievements() {
   const counts = Object.keys(ACH_STATUS).map((k) => [k, items.filter((x) => x.status === k).length]);
   const withProblems = items.filter((x) => problems.per.get(x.id).length).length;
 
-  const head = h('div', { class: 'row story-nav ach-head' },
-    h('button', { class: 'btn small' + (items.length ? ' primary' : ''), onclick: add }, '+ Achievement'), // while empty, the big button is the main action
-    h('span', { class: 'muted' }, plural(items.length, 'achievement')),
-    sum.points ? h('span', { class: 'muted', title: 'Xbox base games have up to 1,000 points' }, `${sum.points.toLocaleString()} points`) : null,
-    sum.grades.length ? h('span', { class: 'muted' }, sum.grades.map(([g, n]) => `${n} ${ACH_GRADES[g].toLowerCase()}`).join(' · ')) : null,
-    items.length ? h('div', { class: 'story-progress ach-progress', title: counts.map(([k, n]) => `${ACH_STATUS[k]}: ${n}`).join(', ') },
-      counts.map(([k, n]) => (n ? h('span', { class: `seg-${k}`, style: `flex:${n}` }) : null))) : null,
-    h('div', { style: 'flex:1' }),
-    h('button', { class: 'btn small', disabled: !items.length, title: 'A spreadsheet with one row per achievement', onclick: () => achExport('csv') }, 'Export CSV'),
-    h('button', { class: 'btn small', disabled: !items.length, title: 'For your engine or build scripts', onclick: () => achExport('json') }, 'Export JSON'));
+  if (!items.length) {
+    return h('div', { class: 'story ach' },
+      h('div', { id: 'ach-remote' }, achBanner()),
+      storyEmpty('Plan your achievements',
+        'Write the achievements (or trophies) for your game: what the player sees, how each one unlocks, its icons and points. Link them to quests and scenes from the Story page, track which are built and tested, and export the list for your engine.',
+        ['Add the first achievement', add]));
+  }
+  const facts = [
+    plural(items.length, 'achievement'),
+    sum.points ? `${sum.points.toLocaleString()} points` : null,
+    sum.grades.map(([g, n]) => `${n} ${ACH_GRADES[g].toLowerCase()}`).join(' · '),
+  ].filter(Boolean).join(' · ');
 
   const list = h('div', { class: 'story-list' },
-    h('div', { class: 'story-list-head' },
+    h('div', { class: 'story-list-head ach-head' },
+      h('button', { class: 'btn small primary', style: 'flex:none', onclick: add }, '+ Achievement'),
+      h('div', { class: 'story-progress ach-progress', title: counts.map(([k, n]) => `${ACH_STATUS[k]}: ${n}`).join(', ') },
+        counts.map(([k, n]) => (n ? h('span', { class: `seg-${k}`, style: `flex:${n}` }) : null))),
+      h('div', { class: 'muted ach-facts', title: sum.points ? 'Xbox base games have up to 1,000 points' : null }, facts)),
+    h('div', { class: 'story-list-head', style: 'padding-top:0' },
       h('input', { type: 'search', placeholder: 'Search achievements', value: f.q, 'aria-label': 'Search achievements', oninput: (e) => {
         f.q = e.target.value;
         const pos = e.target.selectionStart;
@@ -264,29 +271,33 @@ function viewAchievements() {
             h('span', { class: 'muted ellipsis ach-item-desc' }, x.description || ' ')),
           bad ? h('span', { class: 'pill warn', title: problems.per.get(x.id).join('\n') }, bad) : h('span', { class: `pill status-${x.status === 'tested' ? 'done' : x.status === 'idea' ? 'idea' : 'draft'}` }, ACH_STATUS[x.status]));
       })
-      : h('div', { class: 'muted story-list-empty' }, items.length ? 'Nothing matches.' : 'No achievements yet.')));
+      : h('div', { class: 'muted story-list-empty' }, 'Nothing matches.')));
 
   let editor;
-  if (!items.length) {
-    editor = h('div', { class: 'story-start' },
-      h('h2', null, 'Achievements'),
-      h('p', { class: 'muted' }, 'Write the achievements (or trophies) for your game: what the player sees, how each one unlocks, its icons and points. Link them to quests and scenes from the Story tab, track which are built and tested, and export the list as CSV or JSON.'),
-      h('button', { class: 'btn primary', onclick: add }, 'Add the first achievement'));
-  } else if (!sel) editor = h('div', { class: 'empty' }, 'Choose an achievement.');
+  if (!sel) editor = h('div', { class: 'empty' }, 'Choose an achievement.');
   else editor = achEditor(a, sel, problems.per.get(sel.id));
 
   const ed = h('div', { class: 'story-editor' }, editor);
   return h('div', { class: 'story ach' },
-    head,
     h('div', { id: 'ach-remote' }, achBanner()),
-    h('div', { class: 'story-part' }, list, ed),
-    h('div', { class: 'muted gdd-status story-status', id: 'ach-status' }, achStatusText()));
+    h('div', { class: 'story-part' }, list, ed));
 }
 
+function achActions() {
+  const a = achOf(state.pid);
+  if (!a || a.loading) return null;
+  return [
+    h('span', { class: 'muted page-status', id: 'ach-status', role: 'status' }, achStatusText()),
+    a.data.items.length ? exportButton(() => [
+      { label: 'Spreadsheet, one row each', hint: '.csv', run: () => achExport('csv') },
+      { label: 'For your engine or build scripts', hint: '.json', run: () => achExport('json') },
+    ]) : null,
+  ];
+}
 function achStatusText() {
   const a = state.ach;
   if (!a || !a.data) return '';
-  return a.saving ? 'Saving…' : a.remote ? 'Not saved: choose a version above' : a.dirty ? 'Unsaved changes' : a.savedAt ? `Saved ${new Date(a.savedAt).toLocaleTimeString()}` : '';
+  return a.saving ? 'Saving…' : a.remote ? 'Not saved: choose a version below' : a.dirty ? 'Unsaved changes' : a.savedAt ? `Saved ${new Date(a.savedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : '';
 }
 function updateAchStatus() {
   const el = $('#ach-status');
@@ -347,7 +358,7 @@ function achEditor(a, x, issues) {
         }),
         storyInput(x, 'description', { class: 'story-summary', placeholder: 'What players read: "Deliver your first parcel."', 'aria-label': 'Description' }, relabel),
         h('div', { class: 'seg story-status-seg', role: 'radiogroup', 'aria-label': 'Status' }, Object.entries(ACH_STATUS).map(([k, label]) =>
-          h('button', { class: 'btn small' + (x.status === k ? ' primary' : ''), role: 'radio', 'aria-checked': String(x.status === k), onclick: () => { x.status = k; achChanged(); renderMain(); } }, label)))),
+          h('button', { class: 'btn small' + (x.status === k ? ' current' : ''), role: 'radio', 'aria-checked': String(x.status === k), onclick: () => { x.status = k; achChanged(); renderMain(); } }, label)))),
       preview),
     h('div', { class: 'story-cols' },
       h('label', { class: 'field' }, h('span', null, 'API name'), apiInput, h('div', { class: 'muted', style: 'font-size:11px;margin-top:3px' }, 'The ID your code and the store use. Letters, numbers and _.')),

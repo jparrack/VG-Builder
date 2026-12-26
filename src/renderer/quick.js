@@ -145,7 +145,7 @@ function startPicker() {
   return h('div', { style: 'max-width:760px;margin:30px auto;padding:0 24px' },
     h('h2', { style: 'margin-top:0' }, `Start a design doc for ${i.name}`),
     h('p', { class: 'muted' }, i.project
-      ? 'This project doesn\'t have a design doc yet. Pick a starting point. It\'s saved as you type and shows up in VG Builder\'s Design Doc tab.'
+      ? 'This project doesn\'t have a design doc yet. Pick a starting point. It\'s saved as you type and shows up in VG Builder\'s Design Doc page.'
       : `There's no design doc in this folder yet. Pick a starting point. It's saved as you type, in ${i.file}.`),
     h('div', { class: 'cards' }, Object.entries(GDD_TEMPLATES).map(([k, t]) =>
       h('button', { class: 'card quick-card', onclick: () => {
@@ -218,8 +218,8 @@ function editorView() {
 
   const toolbar = h('div', { class: 'row gdd-toolbar' },
     h('div', { class: 'seg' },
-      h('button', { class: 'btn small' + (g.mode === 'edit' ? ' primary' : ''), onclick: () => { g.mode = 'edit'; render(); } }, 'Write'),
-      h('button', { class: 'btn small' + (g.mode === 'preview' ? ' primary' : ''), onclick: () => { g.mode = 'preview'; render(); } }, 'Preview')),
+      h('button', { class: 'btn small' + (g.mode === 'edit' ? ' current' : ''), onclick: () => { g.mode = 'edit'; render(); } }, 'Write'),
+      h('button', { class: 'btn small' + (g.mode === 'preview' ? ' current' : ''), onclick: () => { g.mode = 'preview'; render(); } }, 'Preview')),
     h('div', { style: 'flex:1' }),
     h('button', { class: 'btn small', title: 'Save now (Ctrl+S)', onclick: () => flush() }, 'Save'));
 
