@@ -22,6 +22,7 @@ const LOOK_MS = 2500; // between two looks at the running programs
 const IDLE_MS = 15000; // stop looking when nobody has asked for this long
 const QUIET_MS = 20000; // a game that has gone, and whose log is this old, has ended
 const KEEP = 12; // times kept for each thing
+const CLOSED = -1; // the exit code of a game that its script closed, as some tests never close it themselves
 const LOG_MAX = 4 * 1024 * 1024; // read at most this much of a game's log, from the end
 
 const BUILD_LOG = path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'), 'UnrealBuildTool', 'Log.txt');
@@ -130,6 +131,7 @@ function reasons(r, c) {
   }
   if (!why.length && r) {
     if (r.fail) why.push(`${r.fail} check${r.fail === 1 ? '' : 's'} failed`);
+    else if (r.code === CLOSED) why.push(`The game was closed before its test said that it was done${c && c.lastPass ? `. The last check that passed: ${c.lastPass}` : ''}`);
     else if (r.code) why.push(`The game closed with error code ${r.code}`);
     else if (!r.pass) why.push('It finished without making a single check');
   }
@@ -152,7 +154,7 @@ function excerpt(text, at) {
  *  count the checks wrongly, or fail to write its results at all. 'none': it finished, but checks nothing. */
 function verdict(r, c) {
   if (c && (c.crash || c.fails.length)) return 'fail';
-  if (r && (r.code || r.fail)) return 'fail';
+  if (r && (r.fail || (r.code && !(r.code === CLOSED && c && c.done)))) return 'fail'; // closed after its test was done: the log decides
   if (c && c.passes && (c.done || r)) return 'pass';
   if (c && c.done) return 'none';
   return r && r.pass > 0 && r.fail === 0 ? 'pass' : 'fail';
@@ -218,7 +220,7 @@ function parseResults(text) {
   const done = {};
   let r = null;
   for (const line of text.split(/\r?\n/)) {
-    const m = /^\s*== (\S+) exit (\d+)(?:.*?pass (\d+) fail (\d+))?/.exec(line);
+    const m = /^\s*== (\S+) exit (-?\d+)(?:.*?pass (\d+) fail (\d+))?/.exec(line);
     if (m) r = done[m[1]] = { code: +m[2], pass: +(m[3] || 0), fail: m[4] === undefined ? null : +m[4], said: [] };
     else if (/^(==|--)/.test(line)) r = null;
     else if (r) { const c = checkLine(line); if (c && !c.ok) r.said.push(c.what); }

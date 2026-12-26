@@ -53,6 +53,18 @@ assert.equal(rows[1].late, true);
 assert.equal(rows[4].start, 7);
 assert.match(rows[6].title, /, again$/);
 
+// A game closed by its script (exit -1): its log says whether the test was done
+{
+  const r = parseResults('== m exit -1 | pass 0 fail 0 | (closed by the runner)\n== x exit -1073741819 | pass 2 fail 0\n');
+  assert.deepEqual([r.m.code, r.x.code], [-1, -1073741819], 'negative exit codes are read');
+  const c = (o) => ({ crash: '', fails: [], passes: 0, lastPass: '', done: false, ...o });
+  assert.equal(verdict(r.m, c({ done: true })), 'none', 'closed after a test that checks nothing was done');
+  assert.equal(verdict(r.m, c({ done: true, passes: 2 })), 'pass');
+  assert.equal(verdict(r.m, c({ done: true, passes: 2, fails: ['the door'] })), 'fail');
+  assert.equal(verdict(r.m, c({ passes: 2 })), 'fail', 'closed before it was done');
+  assert.equal(verdict(r.x, c({ done: true, passes: 2 })), 'fail', 'a crash code is no such closing');
+  assert.deepEqual(reasons(r.m, c({})), ['The game was closed before its test said that it was done']);
+}
 // Why a test failed
 assert.deepEqual(results.c.said, [], 'only a test\'s own check lines count');
 const stamp = (s) => `[2026.12.25-20.38.${s}:012][  6]`;
