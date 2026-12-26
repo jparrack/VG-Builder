@@ -129,9 +129,12 @@ Still open:
 - ~~**Script writer**~~ done in 0.12.0: a Script part in the Story tab, with a
   screenplay page per scene (src/renderer/script.js), story bible links and
   Fountain export. Follow-ups: PDF export; a voice recording sheet (CSV) and
-  line counts per character; estimated runtime; turning a scene into a
-  dialogue graph; reading and drafting scripts through the Claude
+  line counts per character; estimated runtime; reading and drafting scripts through the Claude
   integration; importing a Fountain file.
+- ~~**Linked dialogue**~~ done in 0.13.0: Build dialogue on a scene's script
+  page makes a dialogue that follows the script (syncGraph in
+  src/renderer/script.js). The script owns the words, the graph the
+  branching. Follow-up: parentheticals as delivery notes on the boxes.
 - ~~**Achievements**~~ done in 0.10.1: an Achievements tab with platform
   fields (API name, icons, points, trophy grade, hidden), progress and
   unlock rules, missable notes, story links, status, checks, and CSV/JSON

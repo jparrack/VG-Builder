@@ -596,6 +596,7 @@ function blockEditor(st, d, b, num, shift) {
     if (el) el.textContent = blockTitle(b);
   };
   const graph = d.graphs.find((g) => g.id === b.graph);
+  const linked = linkedGraph(d, b);
   const events = d.timeline.filter((x) => x.scene === b.id);
   const achs = achievementsFor(b.id);
   return h('div', { class: 'story-form' },
@@ -638,7 +639,8 @@ function blockEditor(st, d, b, num, shift) {
             storyChanged();
             renderMain();
           } }, h('option', { value: '' }, 'None'), d.graphs.map((g) => h('option', { value: g.id }, `${g.name || 'Untitled'} (${g.kind})`)), h('option', { value: '__new' }, 'New dialogue…')),
-          graph ? h('button', { class: 'btn small', style: 'flex:none', onclick: () => { st.sub = 'dialogue'; st.sel.graph = graph.id; renderMain(); } }, 'Open') : null)),
+          graph ? h('button', { class: 'btn small', style: 'flex:none', onclick: () => { st.sub = 'dialogue'; st.sel.graph = graph.id; renderMain(); } }, 'Open') : null),
+        linked && linked !== graph ? h('button', { class: 'linklike', style: 'margin-top:6px', onclick: () => { st.sub = 'dialogue'; st.sel.graph = linked.id; renderMain(); } }, `Open the script's dialogue: ${linked.name || 'Untitled'}`) : null),
       achs.length ? h('div', { class: 'field' }, h('span', { class: 'story-label' }, 'Achievements'),
         achs.map((x) => h('button', { class: 'linklike', style: 'display:block', onclick: () => openAchievement(x.id) }, achTitle(x)))) : null,
       events.length ? h('div', { class: 'field' }, h('span', { class: 'story-label' }, 'Reveals'),
@@ -755,6 +757,19 @@ function newGraph(d, kind, name) {
   return g;
 }
 
+const nodeSpeaker = (d, n) => { const e = n.speaker && entryById(d, n.speaker); return e ? entryName(e) : n.who || ''; };
+// From a linked box to its line in the script.
+function openScriptLine(st, d, g, n) {
+  const b = d.outline.find((x) => x.id === g.scene);
+  if (!b) return;
+  const line = n && spokenLines(d, b)[g.nodes.filter((x) => x.src).indexOf(n)];
+  st.sub = 'script';
+  st.sel.outline = b.id;
+  st.scriptRead = false;
+  if (line) { const p = { i: line.i, o: b.script[line.i].text.length }; st.scriptAt = { id: b.id, sel: { a: p, b: p }, focused: true }; }
+  renderMain();
+}
+
 function graphProblems(g) {
   const out = new Map(g.nodes.map((n) => [n.id, 0]));
   const inn = new Map(g.nodes.map((n) => [n.id, 0]));
@@ -765,10 +780,12 @@ function graphProblems(g) {
   const deadEnds = g.nodes.filter((n) => n.type !== 'end' && !out.get(n.id));
   const unreachable = g.nodes.filter((n) => n.type !== 'start' && !inn.get(n.id));
   const choicesWithoutLabels = g.nodes.filter((n) => n.type === 'choice' && g.edges.some((e) => e.from === n.id && !e.label));
-  return { deadEnds, unreachable, choicesWithoutLabels };
+  const gone = g.nodes.filter((n) => n.gone); // their line left the script
+  return { deadEnds, unreachable, choicesWithoutLabels, gone };
 }
 
 function viewDialogue(st, d) {
+  if (!st.remote && d.graphs.map((x) => syncGraph(d, x, newId)).some(Boolean)) storyChanged();
   const g = d.graphs.find((x) => x.id === st.sel.graph) || d.graphs[0] || null;
   if (g) st.sel.graph = g.id;
   const add = (kind) => {
@@ -789,7 +806,7 @@ function viewDialogue(st, d) {
         h('div', { class: 'story-group' }, k === 'quest' ? 'Quests' : 'Dialogue'),
         d.graphs.filter((x) => x.kind === k).map((x) => {
           const p = graphProblems(x);
-          const n = p.deadEnds.length + p.unreachable.length;
+          const n = new Set([...p.deadEnds, ...p.unreachable, ...p.gone]).size;
           return h('button', { class: 'story-item' + (x === g ? ' active' : ''), 'data-gid': x.id, onclick: () => { st.sel.graph = x.id; st.sel.node = null; st.sel.edge = null; renderMain(); } },
             h('span', { class: 'ellipsis story-item-name' }, x.name || 'Untitled'),
             n ? h('span', { class: 'pill warn', title: `${plural(n, 'problem')}: see the graph` }, n) : h('span', { class: 'muted story-item-meta' }, x.nodes.length));
@@ -809,7 +826,7 @@ function graphEditor(st, d, g) {
   const labels = NODE_LABELS[g.kind];
   const nodeById = (id) => g.nodes.find((n) => n.id === id);
   const problems = graphProblems(g);
-  const problemIds = new Set([...problems.deadEnds, ...problems.unreachable].map((n) => n.id));
+  const problemIds = new Set([...problems.deadEnds, ...problems.unreachable, ...problems.gone].map((n) => n.id));
 
   const canvas = h('div', { class: 'graph-canvas', tabindex: '0', 'aria-label': 'Graph. Select a box or arrow to edit it; Delete removes it.' });
   const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
@@ -830,7 +847,7 @@ function graphEditor(st, d, g) {
     return side === 'out' ? [n.x + nodeW(n), n.y + hgt / 2] : [n.x, n.y + hgt / 2];
   };
   const curve = ([x1, y1], [x2, y2]) => {
-    const dx = Math.max(40, Math.abs(x2 - x1) / 2);
+    const dx = x2 < x1 ? 100 : Math.max(40, (x2 - x1) / 2); // back to an earlier box or the next row: no wide swing
     return `M${x1},${y1} C${x1 + dx},${y1} ${x2 - dx},${y2} ${x2},${y2}`;
   };
   const SVGNS = 'http://www.w3.org/2000/svg';
@@ -877,9 +894,9 @@ function graphEditor(st, d, g) {
   }
 
   const nodeEls = g.nodes.map((n) => {
-    const speaker = n.speaker && entryById(d, n.speaker);
+    const speaker = nodeSpeaker(d, n);
     const el = h('div', { class: `graph-node t-${n.type}` + (st.sel.node === n.id ? ' active' : '') + (problemIds.has(n.id) ? ' problem' : ''), 'data-nid': n.id, style: `left:${n.x}px;top:${n.y}px;width:${nodeW(n)}px`, tabindex: '-1' },
-      h('div', { class: 'graph-node-head' }, h('span', null, labels[n.type]), speaker ? h('span', { class: 'graph-node-speaker ellipsis' }, entryName(speaker)) : null),
+      h('div', { class: 'graph-node-head' }, h('span', null, labels[n.type]), speaker ? h('span', { class: 'graph-node-speaker ellipsis' }, speaker) : null),
       n.text || n.type !== 'start' ? h('div', { class: 'graph-node-text' }, n.text || h('span', { class: 'muted' }, n.type === 'end' ? '' : 'Empty')) : null,
       n.type !== 'end' ? h('div', { class: 'graph-port out', title: 'Drag to another box to connect' }) : null,
       n.type !== 'start' ? h('div', { class: 'graph-port in' }) : null);
@@ -952,6 +969,7 @@ function graphEditor(st, d, g) {
     } else if (st.sel.node) {
       const n = nodeById(st.sel.node);
       if (!n || n.type === 'start') return;
+      if (n.src) return toast('This line comes from the script. Delete it there, or unlink the dialogue first.');
       g.nodes = g.nodes.filter((x) => x !== n);
       g.edges = g.edges.filter((e) => e.from !== n.id && e.to !== n.id);
       st.sel.node = null;
@@ -1002,10 +1020,22 @@ function graphEditor(st, d, g) {
     } }, 'Delete'));
 
   const notes = [];
+  if (problems.gone.length) notes.push(problems.gone.length === 1 ? 'a box\'s line is no longer in the script, but it has branches (select it to keep or delete it)' : `${problems.gone.length} boxes' lines are no longer in the script, but they have branches (select one to keep or delete it)`);
   if (problems.deadEnds.length) notes.push(`${plural(problems.deadEnds.length, 'box', 'boxes')} lead${problems.deadEnds.length === 1 ? 's' : ''} nowhere (add an arrow or an ${labels.end} box)`);
   if (problems.unreachable.length) notes.push(`${plural(problems.unreachable.length, 'box', 'boxes')} can't be reached (no arrow in)`);
   if (problems.choicesWithoutLabels.length) notes.push('a choice has an option without a label');
   const problemBar = notes.length ? h('div', { class: 'graph-problems', role: 'status' }, 'Check: ', notes.join('; '), '. Boxes with a problem have an orange edge.') : null;
+
+  const si = g.scene ? d.outline.findIndex((b) => b.id === g.scene) : -1;
+  const linkBar = si < 0 ? null : h('div', { class: 'graph-link' },
+    h('span', { class: 'ellipsis' }, 'Follows the script of ', h('strong', null, `${outlineLabel(d.outline[si], outlineNumbers(d.outline)[si])}: ${blockTitle(d.outline[si])}`)),
+    h('button', { class: 'btn small', onclick: () => openScriptLine(st, d, g) }, 'Open script'),
+    h('button', { class: 'btn small', title: 'Make this a normal dialogue that no longer follows the script', onclick: async () => {
+      if (!(await confirmBox('Unlink from the script', 'This dialogue keeps all its boxes, and you can then edit every line here. Later changes to the script won\'t reach it.', 'Unlink'))) return;
+      unlinkGraph(g);
+      storyChanged();
+      renderMain();
+    } }, 'Unlink'));
 
   const inspector = graphInspector(st, d, g, removeSelected);
   const scroller = h('div', { class: 'graph-scroll' }, canvas);
@@ -1015,7 +1045,7 @@ function graphEditor(st, d, g) {
     drawEdges();
     keepScroll(scroller, 'graph:' + g.id);
   });
-  return h('div', { class: 'graph-main' }, toolbar, problemBar, h('div', { class: 'graph-body' }, wrap, inspector));
+  return h('div', { class: 'graph-main' }, toolbar, linkBar, problemBar, h('div', { class: 'graph-body' }, wrap, inspector));
 }
 
 function graphInspector(st, d, g, removeSelected) {
@@ -1031,17 +1061,23 @@ function graphInspector(st, d, g, removeSelected) {
     const outs = g.edges.filter((x) => x.from === n.id);
     return h('div', { class: 'graph-inspector' },
       h('div', { class: 'row' }, h('strong', null, labels[n.type]), h('div', { style: 'flex:1' }),
-        n.type !== 'start' ? h('button', { class: 'btn small danger', style: 'flex:none', onclick: removeSelected }, 'Delete box') : null),
+        n.type !== 'start' && !n.src ? h('button', { class: 'btn small danger', style: 'flex:none', onclick: removeSelected }, 'Delete box') : null),
       h('p', { class: 'muted', style: 'font-size:12px;margin:4px 0 10px' }, NODE_HELP[n.type]),
-      n.type !== 'start' ? h('label', { class: 'field' }, h('span', null, 'Type'),
+      n.src ? h('div', { class: 'field' }, h('span', { class: 'story-label' }, nodeSpeaker(d, n) || 'No speaker'),
+        h('div', { class: 'graph-src' }, n.text),
+        n.who ? h('p', { class: 'muted', style: 'font-size:12px' }, `${n.who} isn't in the story bible yet.`) : null,
+        h('button', { class: 'btn small', title: 'This line\'s words and speaker come from the script', onclick: () => openScriptLine(st, d, g, n) }, 'Edit in script')) : null,
+      n.gone ? h('div', { class: 'field' }, h('p', { class: 'graph-gone' }, 'This line is no longer in the script. Its box stayed because it has branches.'),
+        h('button', { class: 'btn small', onclick: () => { delete n.gone; storyChanged(); renderMain(); } }, 'Keep this box')) : null,
+      n.type !== 'start' && !n.src ? h('label', { class: 'field' }, h('span', null, 'Type'),
         h('select', { value: n.type, onchange: (ev) => { n.type = ev.target.value; if (n.type === 'end') g.edges = g.edges.filter((x) => x.from !== n.id); storyChanged(); renderMain(); } },
           ['line', 'choice', 'check', 'set', 'end'].map((t) => h('option', { value: t }, labels[t])))) : null,
-      n.type === 'line' ? h('label', { class: 'field' }, h('span', null, g.kind === 'quest' ? 'Who or where' : 'Speaker'),
-        h('select', { value: n.speaker && entryById(d, n.speaker) ? n.speaker : '', onchange: (ev) => { n.speaker = ev.target.value; storyChanged(); renderMain(); } },
-          h('option', { value: '' }, g.kind === 'quest' ? '—' : 'Narrator / none'),
+      n.type === 'line' && !n.src ? h('label', { class: 'field' }, h('span', null, g.kind === 'quest' ? 'Who or where' : 'Speaker'),
+        h('select', { value: n.speaker && entryById(d, n.speaker) ? n.speaker : '', onchange: (ev) => { n.speaker = ev.target.value; n.who = ''; storyChanged(); renderMain(); } },
+          h('option', { value: '' }, n.who || (g.kind === 'quest' ? '—' : 'Narrator / none')),
           d.entries.filter((x) => g.kind === 'quest' || x.type === 'character').sort((a, b) => entryName(a).localeCompare(entryName(b))).map((x) => h('option', { value: x.id }, entryName(x))))) : null,
-      n.type === 'line' && g.kind !== 'quest' && !d.entries.some((x) => x.type === 'character') ? h('p', { class: 'muted', style: 'font-size:12px;margin-top:-6px' }, 'Add characters in the Story bible to pick a speaker.') : null,
-      h('label', { class: 'field' }, h('span', null, { start: 'Note (optional)', line: g.kind === 'quest' ? 'Objective' : 'What they say', choice: 'Prompt (optional)', check: 'What\'s checked', set: 'What changes', end: 'Note (optional)' }[n.type]),
+      n.type === 'line' && !n.src && g.kind !== 'quest' && !d.entries.some((x) => x.type === 'character') ? h('p', { class: 'muted', style: 'font-size:12px;margin-top:-6px' }, 'Add characters in the Story bible to pick a speaker.') : null,
+      n.src ? null : h('label', { class: 'field' }, h('span', null, { start: 'Note (optional)', line: g.kind === 'quest' ? 'Objective' : 'What they say', choice: 'Prompt (optional)', check: 'What\'s checked', set: 'What changes', end: 'Note (optional)' }[n.type]),
         storyInput(n, 'text', { multiline: true, id: 'graph-node-text', class: 'graph-text', spellcheck: 'true', placeholder: { line: g.kind === 'quest' ? 'Find the lighthouse keeper' : '"You came back. I didn\'t think you would."', check: 'Does the player have the key?', set: 'met_mira = true; give 50 gold' }[n.type] || '' }, redrawNode)),
       outs.length ? h('div', { class: 'field' }, h('span', { class: 'story-label' }, n.type === 'choice' ? 'Options' : 'Arrows out'),
         outs.map((x) => {
@@ -1085,20 +1121,20 @@ function playGraph(d, g) {
   const trail = [];
   const show = (n, hops = 0) => {
     const outs = g.edges.filter((e) => e.from === n.id).map((e) => [e, g.nodes.find((x) => x.id === e.to)]).filter(([, t]) => t);
-    const speaker = n.speaker && entryById(d, n.speaker);
+    const speaker = nodeSpeaker(d, n);
     // Start and Set boxes with one way out just pass through.
     if (hops < 50 && (n.type === 'start' || (n.type === 'set' && !n.text)) && outs.length === 1 && !outs[0][0].label && !outs[0][0].cond) return show(outs[0][1], hops + 1);
     box.replaceChildren(
       h('div', { class: 'play-log' }, trail.map((t) => h('div', { class: 'play-past' }, t))),
       h('div', { class: `play-now t-${n.type}` },
-        n.type === 'line' ? [speaker ? h('div', { class: 'play-speaker' }, entryName(speaker)) : null, h('div', { class: 'play-text' }, n.text || '…')]
+        n.type === 'line' ? [speaker ? h('div', { class: 'play-speaker' }, speaker) : null, h('div', { class: 'play-text' }, n.text || '…')]
           : n.type === 'set' ? h('div', { class: 'play-effect' }, '▸ ', n.text)
             : n.type === 'check' ? h('div', { class: 'play-effect' }, '? ', n.text || 'Check')
               : n.type === 'end' ? h('div', { class: 'play-end' }, labels.end, n.text ? `: ${n.text}` : '')
                 : n.text ? h('div', { class: 'play-text' }, n.text) : null),
       h('div', { class: 'play-options' },
         outs.length ? outs.map(([e, t]) => h('button', { class: 'btn' + (n.type === 'choice' ? ' play-choice' : ''), onclick: () => {
-          trail.push(`${speaker ? entryName(speaker) + ': ' : ''}${n.text || labels[n.type]}${e.label ? `  → ${e.label}` : ''}`);
+          trail.push(`${speaker ? speaker + ': ' : ''}${n.text || labels[n.type]}${e.label ? `  → ${e.label}` : ''}`);
           show(t);
         } }, e.label || (e.cond ? condText(e.cond, true) : outs.length > 1 ? `Go to ${labels[t.type]}${t.text ? ': ' + t.text.slice(0, 30) : ''}` : 'Continue')))
           : [n.type === 'end' ? null : h('div', { class: 'muted' }, 'This box leads nowhere.'), h('button', { class: 'btn', onclick: () => { trail.length = 0; show(start); } }, 'Play again')]));
@@ -1121,7 +1157,7 @@ function graphExport(d, g) {
       return {
         id: n.id,
         type: n.type,
-        speaker: sp ? entryName(sp) : null,
+        speaker: nodeSpeaker(d, n) || null,
         speakerId: sp ? sp.id : null,
         text: n.text,
         next: g.edges.filter((e) => e.from === n.id).map((e) => ({ to: e.to, label: e.label || null, condition: e.cond || null })),

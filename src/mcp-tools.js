@@ -345,8 +345,9 @@ const handlers = {
         const node = (nid) => g.nodes.find((n) => n.id === nid);
         return {
           id: g.id, name: g.name, kind: g.kind,
+          builtFromScene: g.scene || undefined,
           boxes: g.nodes.map((n) => ({
-            id: n.id, type: n.type, speaker: name(n.speaker) || undefined, text: n.text,
+            id: n.id, type: n.type, speaker: name(n.speaker) || n.who || undefined, text: n.text,
             next: g.edges.filter((e) => e.from === n.id).map((e) => ({ to: e.to, toType: (node(e.to) || {}).type, label: e.label || undefined, condition: e.cond || undefined })),
           })),
         };

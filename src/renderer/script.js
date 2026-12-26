@@ -135,7 +135,161 @@ function scriptDocument(title, d, labels) {
   return parts.join('\n\n') + '\n';
 }
 
-if (typeof module !== 'undefined') module.exports = { scriptToFountain, fountainToScript, scriptLinesOf, renameInScripts, scriptDocument, headingParts, speakerName };
+// ---- a dialogue built from a scene's script
+// graph.scene names the scene. Boxes with src are its spoken lines, kept in
+// script order in graph.nodes: the script owns their words, the graph owns
+// the arrows and every other box. A line that leaves the script takes its box
+// with it, unless that would lose a branch: then the box stays, marked gone.
+const LINKED_MAX = 1500; // boxes; a graph holds up to 2000
+const tidyName = (s) => (s === s.toLowerCase() || s === s.toUpperCase() ? s.toLowerCase().replace(/(^|[\s-])(\p{Ll})/gu, (_m, a, c) => a + c.toUpperCase()) : s);
+
+// [{ i: line, speaker: entry id or '', who: name if not in the bible, text }]
+function spokenLines(d, b) {
+  const res = [];
+  let who = '';
+  (b.script || []).forEach((l, i) => {
+    const text = l.text.trim();
+    if (l.t === 'character') who = speakerName(l.text);
+    else if (l.t === 'dialogue') {
+      if (!text) return;
+      const e = who && d.entries.find((x) => x.type === 'character' && sameScriptName(x.name, who));
+      res.push({ i, speaker: e ? e.id : '', who: who && !e ? tidyName(who).slice(0, 200) : '', text });
+    } else if (l.t !== 'paren' && text) who = '';
+  });
+  return res;
+}
+const linkedGraph = (d, b) => d.graphs.find((g) => g.scene === b.id) || null;
+
+// Which box is which line, after an edit: [[box index or -1, line index or -1]] in order.
+function matchLines(old, now) {
+  const sameWho = (a, b) => a.speaker === b.speaker && (a.who || '') === b.who;
+  const same = (a, b) => a.text === b.text && sameWho(a, b);
+  let head = 0;
+  while (head < old.length && head < now.length && same(old[head], now[head])) head++;
+  let tail = 0;
+  while (tail < old.length - head && tail < now.length - head && same(old[old.length - 1 - tail], now[now.length - 1 - tail])) tail++;
+  const n = old.length - head - tail;
+  const m = now.length - head - tail;
+  const cost = (a, b) => {
+    if (same(a, b)) return 0;
+    const [x, y] = [a.text, b.text];
+    const min = Math.min(x.length, y.length);
+    let p = 0;
+    while (p < min && x[p] === y[p]) p++;
+    let q = 0;
+    while (q < min - p && x[x.length - 1 - q] === y[y.length - 1 - q]) q++;
+    return 1.2 * (1 - (p + q) / Math.max(x.length, y.length, 1)) + (sameWho(a, b) ? 0.3 : 0.8);
+  };
+  // Cheapest way from the old lines to the new: change (cost), remove (1) or add (1).
+  const w = m + 1;
+  const best = new Float64Array((n + 1) * w);
+  const step = new Uint8Array((n + 1) * w); // 0 change, 1 remove, 2 add
+  for (let i = 0; i <= n; i++) {
+    for (let j = 0; j <= m; j++) {
+      if (!i && !j) continue;
+      const opts = [
+        i && j ? best[(i - 1) * w + j - 1] + cost(old[head + i - 1], now[head + j - 1]) : Infinity,
+        i ? best[(i - 1) * w + j] + 1 : Infinity,
+        j ? best[i * w + j - 1] + 1 : Infinity,
+      ];
+      const k = opts.indexOf(Math.min(...opts));
+      best[i * w + j] = opts[k];
+      step[i * w + j] = k;
+    }
+  }
+  const mid = [];
+  for (let i = n, j = m; i || j;) {
+    const k = step[i * w + j];
+    mid.push([k === 2 ? -1 : head + --i, k === 1 ? -1 : head + --j]);
+  }
+  const pairs = [];
+  for (let i = 0; i < head; i++) pairs.push([i, i]);
+  pairs.push(...mid.reverse());
+  for (let i = tail; i > 0; i--) pairs.push([old.length - i, now.length - i]);
+  return pairs;
+}
+
+// Rows of five. Boxes keep to this until something is moved or added by hand.
+const linkedSpot = (i) => ({ x: 80 + (i % 5) * 280, y: 80 + Math.floor(i / 5) * 190 });
+const linkedOrder = (g) => [...g.nodes.filter((n) => n.type === 'start'), ...g.nodes.filter((n) => n.src), ...g.nodes.filter((n) => n.type === 'end')];
+function placeInRows(g) { linkedOrder(g).forEach((n, i) => Object.assign(n, linkedSpot(i))); }
+function isInRows(g) {
+  const all = linkedOrder(g);
+  return all.length === g.nodes.length && all.every((n, i) => n.x === linkedSpot(i).x && n.y === linkedSpot(i).y);
+}
+
+function unlinkGraph(g) {
+  g.scene = '';
+  for (const n of g.nodes) { delete n.src; delete n.gone; }
+}
+
+// Bring a linked graph up to date with its script. Returns whether it changed.
+function syncGraph(d, g, makeId) {
+  if (!g.scene) return false;
+  const scene = d.outline.find((b) => b.id === g.scene);
+  if (!scene) { unlinkGraph(g); return true; } // the scene was deleted
+  const now = spokenLines(d, scene).slice(0, LINKED_MAX);
+  const old = g.nodes.filter((n) => n.src);
+  const pairs = matchLines(old, now);
+  const same = (n, l) => n.text === l.text && n.speaker === l.speaker && (n.who || '') === l.who;
+  if (pairs.every(([a, b]) => a >= 0 && b >= 0 && same(old[a], now[b]))) return false;
+  const rows = isInRows(g);
+  const outs = (n) => g.edges.filter((e) => e.from === n.id);
+  const ins = (n) => g.edges.filter((e) => e.to === n.id);
+
+  const kept = new Map(); // line -> box
+  for (const [a, b] of pairs) {
+    if (a < 0) continue;
+    const n = old[a];
+    if (b >= 0) { Object.assign(n, { text: now[b].text, speaker: now[b].speaker, who: now[b].who }); kept.set(b, n); continue; }
+    const [out, more] = outs(n);
+    // Join what came before to what comes after, unless that loses a branch.
+    if (more || (out && (out.label || out.cond || ins(n).some((e) => e.from === out.to)))) { delete n.src; n.gone = true; continue; }
+    for (const e of ins(n)) {
+      if (out && !(g.edges.some((x) => x !== e && x.from === e.from && x.to === out.to) && !e.label && !e.cond)) e.to = out.to;
+      else g.edges = g.edges.filter((x) => x !== e);
+    }
+    g.edges = g.edges.filter((e) => e !== out);
+    g.nodes = g.nodes.filter((x) => x !== n);
+  }
+
+  let prev = g.nodes.find((n) => n.type === 'start') || null;
+  const order = [];
+  now.forEach((l, i) => {
+    let n = kept.get(i);
+    if (!n && (n = g.nodes.find((x) => x.gone && same(x, l)))) { delete n.gone; n.src = true; } // it's back: undo, or moved
+    if (!n) {
+      n = { id: makeId(), type: 'line', speaker: l.speaker, who: l.who, text: l.text, x: 0, y: 0, src: true };
+      // Straight after the line before it: whatever followed that now follows this.
+      if (prev) {
+        for (const e of outs(prev)) e.from = n.id;
+        g.edges.push({ id: makeId(), from: prev.id, to: n.id, label: '', cond: '' });
+      }
+      let [x, y] = prev ? [prev.x + 40, prev.y + 130] : [80, 80];
+      while (g.nodes.some((o) => Math.abs(o.x - x) < 230 && Math.abs(o.y - y) < 100)) y += 110;
+      Object.assign(n, { x, y });
+      g.nodes.push(n);
+    }
+    order.push(n);
+    prev = n;
+  });
+  const inOrder = new Set(order);
+  g.nodes = [...g.nodes.filter((n) => n.type === 'start'), ...order, ...g.nodes.filter((n) => n.type !== 'start' && !inOrder.has(n))];
+  if (rows) placeInRows(g);
+  return true;
+}
+
+function buildLinkedGraph(d, b, name, makeId) {
+  const [start, end] = ['start', 'end'].map((type) => ({ id: makeId(), type, speaker: '', who: '', text: '', x: 0, y: 0 }));
+  const g = { id: makeId(), name, kind: 'dialogue', scene: b.id, nodes: [start, end], edges: [{ id: makeId(), from: start.id, to: end.id, label: '', cond: '' }] };
+  placeInRows(g);
+  d.graphs.push(g);
+  if (!d.graphs.some((x) => x.id === b.graph)) b.graph = g.id; // a quest or dialogue chosen for the scene stays
+  syncGraph(d, g, makeId);
+  return g;
+}
+
+if (typeof module !== 'undefined') module.exports = { spokenLines, linkedGraph, syncGraph, buildLinkedGraph, unlinkGraph, scriptToFountain, fountainToScript, scriptLinesOf, renameInScripts, scriptDocument, headingParts, speakerName };
 
 // ------------------------------------------------------------------- view
 /* global $, h, state, api, guard, plural, toast, newId, savedToast, renderMain, storyPanes, storyEmpty, storyChanged, flushStory, storyInput, outlineNumbers, outlineLabel, blockTitle, blockEnd, SCENE_STATUS */
@@ -207,6 +361,17 @@ function scriptReader(d, nums, open) {
 function scriptScene(st, d, b, num) {
   const row = () => $(`.story-item[data-bid="${CSS.escape(b.id)}"]`);
   const count = h('span', { class: 'muted', style: 'font-size:12px' });
+  const linked = linkedGraph(d, b);
+  const openDialogue = (g) => { st.sub = 'dialogue'; st.sel.graph = g.id; st.sel.node = null; st.sel.edge = null; renderMain(); };
+  const dialogueBtn = linked
+    ? h('button', { class: 'btn small', title: 'This scene\'s dialogue. It follows the script as you write.', onclick: () => openDialogue(linked) }, 'Open dialogue')
+    : h('button', { class: 'btn small', title: 'Make a dialogue from this scene\'s spoken lines, to add player choices to. It then follows the script as you write.', onclick: () => {
+      const n = spokenLines(d, b).length;
+      if (n > LINKED_MAX) return toast(`This scene has ${n.toLocaleString()} spoken lines, and a dialogue holds ${LINKED_MAX.toLocaleString()}. Split the scene first.`, true);
+      const g = buildLinkedGraph(d, b, blockTitle(b), newId);
+      storyChanged();
+      openDialogue(g);
+    } }, 'Build dialogue');
   const editor = scriptEditor(st, d, b, () => {
     count.textContent = hasScript(b) ? `${scriptMeta(b)}, ${plural(b.script.filter((l) => l.t === 'dialogue' && l.text.trim()).length, 'line')} of dialogue` : '';
     const m = row() && $('.story-item-meta', row());
@@ -214,12 +379,14 @@ function scriptScene(st, d, b, num) {
     if ($('#script-written')) $('#script-written').textContent = scriptProgress(d);
     const any = d.outline.some((x) => x.level === 2 && hasScript(x));
     document.querySelectorAll('[data-written]').forEach((x) => { x.hidden = !any; });
+    if (!linked) dialogueBtn.hidden = !spokenLines(d, b).length;
   });
   return h('div', { class: 'story-form' },
     h('div', { class: 'row story-form-head' },
       h('span', { class: 'story-type-pill' }, outlineLabel(b, num)),
       count,
       h('div', { style: 'flex:1' }),
+      dialogueBtn,
       h('button', { class: 'btn small', onclick: () => { st.sub = 'outline'; renderMain(); } }, 'Scene notes')),
     storyInput(b, 'title', { id: 'script-title', class: 'story-title-input', placeholder: 'Scene title', 'aria-label': 'Scene title' }, () => {
       const el = row() && $('.story-item-name', row());
@@ -295,9 +462,16 @@ function scriptEditor(st, d, b, onChange) {
     const sel = getSel();
     if (!sel) return;
     st.scriptAt = { id: b.id, sel, focused: true };
+    if (onLine !== sel.b.i) { if (onLine != null) syncDialogue(); onLine = sel.b.i; }
     [...root.children].forEach((el, i) => el.classList.toggle('cur', i === sel.b.i));
     const t = lines[sel.b.i] && lines[sel.b.i].t;
     for (const x of typeBtns) { x.classList.toggle('current', x.dataset.t === t); x.setAttribute('aria-pressed', String(x.dataset.t === t)); }
+  };
+  // The scene's dialogue follows a line once you've left it, not letter by letter.
+  let onLine = null;
+  const syncDialogue = () => {
+    const g = st.data === d && !st.remote && linkedGraph(d, b);
+    if (g && syncGraph(d, g, newId)) storyChanged();
   };
   const commit = () => {
     b.script = lines.some((l) => l.text.trim()) ? copy(lines) : [];
@@ -415,8 +589,7 @@ function scriptEditor(st, d, b, onChange) {
   }
   function addEntry(type, typed) {
     // Typed in one case ("mira vale"): give it capitals. Otherwise keep it.
-    const plain = typed === typed.toLowerCase() || typed === typed.toUpperCase();
-    const name = (plain ? typed.toLowerCase().replace(/(^|[\s-])(\p{Ll})/gu, (_m, s, c) => s + c.toUpperCase()) : typed).slice(0, 200);
+    const name = tidyName(typed).slice(0, 200);
     const e = { id: newId(), type, name, summary: '', body: '', tags: [], assets: [], links: [] };
     d.entries.push(e);
     linkEntry(e);
@@ -596,6 +769,7 @@ function scriptEditor(st, d, b, onChange) {
   root.addEventListener('focus', () => setTimeout(() => { mark(); if (!menu && lines.length === 1 && !lines[0].text) suggest(); }));
   root.addEventListener('blur', () => {
     hideMenu();
+    syncDialogue();
     setTimeout(() => { if (root.isConnected && st.scriptAt && document.activeElement !== root) st.scriptAt.focused = false; });
   });
 

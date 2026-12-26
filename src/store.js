@@ -1453,13 +1453,17 @@ function cleanStory(d, stampNow) {
       id: str(g.id, 100) || uid(),
       name: str(g.name, 200),
       kind: g.kind === 'quest' ? 'quest' : 'dialogue',
+      scene: str(g.scene, 100), // built from this scene's script (see renderer/script.js)
       nodes: list(g.nodes, 2000, (n) => ({
         id: str(n.id, 100) || uid(),
         type: NODE_TYPES.includes(n.type) ? n.type : 'line',
         speaker: str(n.speaker, 100),
+        who: str(n.who, 200), // a speaker who isn't in the bible
         text: str(n.text, 20000),
         x: num(n.x),
         y: num(n.y),
+        ...(g.scene && n.src ? { src: true } : {}),
+        ...(g.scene && n.gone ? { gone: true } : {}),
       })),
       edges: list(g.edges, 5000, (e) => ({ id: str(e.id, 100) || uid(), from: str(e.from, 100), to: str(e.to, 100), label: str(e.label, 2000), cond: str(e.cond, 1000) }))
         .filter((e) => e.from && e.to),

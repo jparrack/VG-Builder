@@ -59,4 +59,99 @@ assert.ok(!doc.includes('Empty'), 'unwritten scenes are left out');
 d.outline[1].script = [L('action', 'No heading.')];
 assert.match(S.scriptDocument('X', d, ['a', 'b', 'c']), /### b\n\n\.DOCKS\n\nNo heading\./);
 
+// ---- a dialogue that follows its scene
+{
+  let ids = 0;
+  const id = () => 'n' + ++ids;
+  const C = (t) => L('character', t);
+  const D = (t) => L('dialogue', t);
+  const x = cleanStory({
+    entries: [{ id: 'mira', type: 'character', name: 'Mira Vale' }],
+    outline: [{ id: 's', level: 2, title: 'Docks', script: [L('heading', 'INT. DOCK'), C('MIRA VALE (V.O.)'), L('paren', 'low'), D('One.'), D('Two.'), C('GUARD'), D('Three.')] }],
+  });
+  const sc = x.outline[0];
+  const g = S.buildLinkedGraph(x, sc, 'Docks', id);
+  // The words along the plain path from the start.
+  const path = () => { const o = []; let n = g.nodes.find((y) => y.type === 'start'); for (let i = 0; n && i < 50; i++) { if (n.type !== 'start') o.push(n.type === 'line' ? n.text : n.type); const e = g.edges.find((y) => y.from === n.id); n = e && g.nodes.find((y) => y.id === e.to); } return o.join(' '); };
+  const box = (t) => g.nodes.find((n) => n.text === t);
+  const link = (a, b, label = '') => g.edges.push({ id: id(), from: a.id, to: b.id, label, cond: '' });
+  const sync = () => S.syncGraph(x, g, id);
+  assert.equal(sc.graph, g.id);
+  assert.equal(path(), 'One. Two. Three. end');
+  assert.deepEqual([box('One.').speaker, box('One.').who, box('Three.').speaker, box('Three.').who], ['mira', '', '', 'Guard']);
+  assert.equal(sync(), false, 'nothing to do twice');
+
+  // Edited, added and removed lines; the boxes stay the same boxes.
+  const two = box('Two.').id;
+  sc.script[4].text = 'Two, changed.';
+  sc.script.splice(5, 0, D('Two and a half.'));
+  assert.equal(sync(), true);
+  assert.equal(path(), 'One. Two, changed. Two and a half. Three. end');
+  assert.equal(box('Two, changed.').id, two);
+  sc.script.splice(3, 1);
+  sync();
+  assert.equal(path(), 'Two, changed. Two and a half. Three. end');
+  assert.equal(new Set(g.nodes.map((n) => n.x + ',' + n.y)).size, g.nodes.length, 'no box on top of another');
+
+  // A choice made by hand survives edits, and new lines go before it.
+  const choice = { id: 'c', type: 'choice', speaker: '', who: '', text: '', x: 900, y: 600 };
+  g.nodes.push(choice);
+  const end = g.nodes.find((n) => n.type === 'end');
+  g.edges = g.edges.filter((e) => e.from !== two);
+  link(box('Two, changed.'), choice);
+  link(choice, box('Two and a half.'), 'Ask');
+  link(choice, end, 'Leave');
+  const at = { x: box('Two, changed.').x, y: box('Two, changed.').y };
+  sc.script[3].text = 'Two again.';
+  sc.script.splice(4, 0, D('Well?'));
+  sync();
+  assert.deepEqual(g.edges.filter((e) => e.from === 'c').map((e) => e.label), ['Ask', 'Leave']);
+  assert.deepEqual(g.edges.filter((e) => e.to === 'c').map((e) => e.from), [box('Well?').id]);
+  assert.deepEqual({ x: box('Two again.').x, y: box('Two again.').y }, at, 'nothing moves once it is arranged by hand');
+
+  // Removing the first line of an option keeps the option.
+  sc.script.splice(sc.script.findIndex((l) => l.text === 'Two and a half.'), 1);
+  sync();
+  assert.equal(g.edges.find((e) => e.label === 'Ask').to, box('Three.').id);
+
+  // A line with branches stays when it leaves the script, and comes back with undo.
+  link(box('Well?'), end, 'Interrupt');
+  const well = box('Well?').id;
+  const was = sc.script.splice(4, 1);
+  sync();
+  assert.deepEqual([box('Well?').gone, box('Well?').src], [true, undefined]);
+  assert.equal(cleanStory(x).graphs[0].nodes.find((n) => n.id === well).gone, true, 'saved');
+  assert.equal(sync(), false);
+  sc.script.splice(4, 0, ...was);
+  sync();
+  assert.deepEqual([box('Well?').id, box('Well?').gone, box('Well?').src, g.edges.filter((e) => e.from === well).length], [well, undefined, true, 2]);
+
+  // Someone new in the bible is matched; saving keeps the link; deleting the scene ends it.
+  x.entries.push({ id: 'gd', type: 'character', name: 'Guard', summary: '' });
+  sync();
+  assert.deepEqual([box('Three.').speaker, box('Three.').who], ['gd', '']);
+  const y = cleanStory(x);
+  assert.equal(S.syncGraph(y, y.graphs[0], id), false, 'the same after saving and loading');
+  assert.equal(S.linkedGraph(y, y.outline[0]), y.graphs[0]);
+  const edges = g.edges.map((e) => [e.from, e.to]).flat();
+  assert.ok(edges.every((e) => g.nodes.some((n) => n.id === e)), 'every arrow has both ends');
+  sc.script = [];
+  sync();
+  assert.ok(!g.nodes.some((n) => n.src));
+  x.outline = [];
+  assert.equal(sync(), true);
+  assert.ok(!g.scene && !g.nodes.some((n) => n.src || n.gone));
+
+  // A quest already chosen for the scene stays, and a long scene is quick.
+  const long = { entries: [], graphs: [{ id: 'q', name: 'Quest', kind: 'quest', nodes: [], edges: [] }], outline: [{ id: 's', level: 2, graph: 'q', script: [C('A'), ...Array.from({ length: 1400 }, (_, i) => D('Line ' + i))] }] };
+  const lg = S.buildLinkedGraph(long, long.outline[0], '', id);
+  assert.equal(long.outline[0].graph, 'q');
+  long.outline[0].script.reverse();
+  long.outline[0].script.unshift(C('B'));
+  const t = Date.now();
+  S.syncGraph(long, lg, id);
+  assert.ok(Date.now() - t < 5000, 'took ' + (Date.now() - t) + ' ms');
+  assert.equal(lg.nodes.filter((n) => n.src).length, 1400);
+}
+
 console.log('script: ok');

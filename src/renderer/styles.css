@@ -700,6 +700,11 @@ textarea.story-body { min-height: 180px; font: 15px/1.7 var(--read); padding: 12
 .graph-toolbar { flex: none; flex-wrap: wrap; gap: 6px; padding: 8px 12px; border-bottom: 1px solid var(--line); }
 input.graph-name { flex: 1 1 180px; min-width: 140px; font-weight: 600; }
 .graph-problems { flex: none; padding: 6px 12px; font-size: 12px; color: var(--warn); border-bottom: 1px solid var(--line); }
+.graph-link { flex: none; display: flex; align-items: center; gap: 8px; padding: 6px 12px; font-size: 12px; border-bottom: 1px solid var(--line); }
+.graph-link .ellipsis { flex: 1; min-width: 0; color: var(--muted); }
+.graph-link strong { color: var(--text); font-weight: 600; }
+.graph-src { margin: 2px 0 8px; font: 14px/1.5 var(--read); overflow-wrap: anywhere; }
+.graph-gone { margin: 0 0 8px; font-size: 12px; color: var(--warn); }
 .graph-body { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) 300px; }
 .graph-wrap { position: relative; min-height: 0; min-width: 0; }
 .graph-scroll { position: absolute; inset: 0; overflow: auto; background: var(--well); }
