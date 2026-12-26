@@ -17,20 +17,17 @@ const DARK = '#1f2927';
 // "Player One": a hard-hatted builder with a D-pad eye and a button eye.
 const HAT = 'M56 100A72 72 0 0 1 98 34.5V100H108V28A12 12 0 0 1 120 16H136A12 12 0 0 1 148 28V100H158V34.5A72 72 0 0 1 200 100H220A12 12 0 0 1 220 124H36A12 12 0 0 1 36 100Z';
 const FACE = 'M52 138H204V204A34 34 0 0 1 170 238H86A34 34 0 0 1 52 204ZM84 158V174H68V194H84V210H104V194H120V174H104V158ZM140 184A22 22 0 1 0 184 184A22 22 0 1 0 140 184Z';
-// For 24 px and below: no slits in the hat, bigger eyes, edges on a 16 px grid.
-const HAT_SMALL = 'M112 32V16H144V32H160A48 48 0 0 1 208 80H240V112H16V80H48A48 48 0 0 1 96 32Z';
-const FACE_SMALL = 'M48 128H208V200A24 24 0 0 1 184 224H72A24 24 0 0 1 48 200ZM80 144V160H64V176H80V192H96V176H112V160H96V144ZM144 168A24 24 0 1 0 192 168A24 24 0 1 0 144 168Z';
 
 const wrap = (body) => `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256"><title>VG Builder</title>${body}</svg>\n`;
 const mark = (hat, face) => `<path fill="${hat}" d="${HAT}"/><path fill="${face}" fill-rule="evenodd" d="${FACE}"/>`;
-const markSmall = (hat, face) => `<path fill="${hat}" d="${HAT_SMALL}"/><path fill="${face}" fill-rule="evenodd" d="${FACE_SMALL}"/>`;
 const svgs = {
   symbolOnDark: wrap(mark(YELLOW, PALE)),
   symbolOnLight: wrap(mark('#d9a400', DARK)),
   black: wrap(mark('#000', '#000')),
   white: wrap(mark('#fff', '#fff')),
   tile: wrap(`<rect width="256" height="256" rx="52" fill="${DARK}"/><g transform="translate(29 28) scale(.775)">${mark(YELLOW, PALE)}</g>`),
-  tileSmall: wrap(`<rect width="256" height="256" rx="32" fill="${DARK}"/>${markSmall(YELLOW, PALE)}`),
+  // For 24 px and below: the same drawing, filling more of the tile so that it stays clear.
+  tileSmall: wrap(`<rect width="256" height="256" rx="40" fill="${DARK}"/><g transform="translate(7.7 8.6) scale(.94)">${mark(YELLOW, PALE)}</g>`),
 };
 
 // 32-bit BMP entry (the format every Windows version reads at small sizes).
