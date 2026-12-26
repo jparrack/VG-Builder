@@ -24,6 +24,8 @@ function h(tag, attrs, ...children) {
   return el;
 }
 const $ = (s, el = document) => el.querySelector(s);
+// Typing somewhere: a redraw now would get in the way.
+const isTyping = (el = document.activeElement) => !!el && (/INPUT|TEXTAREA|SELECT/.test(el.tagName) || el.isContentEditable);
 // "1 file", "3 files", "1,200 files".
 const plural = (n, one, many = one + 's') => `${Number(n).toLocaleString()} ${n === 1 ? one : many}`;
 

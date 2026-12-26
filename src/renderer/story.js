@@ -1,9 +1,10 @@
 'use strict';
 /* global window, document */
-// Story Builder: the Story tab. Four parts, saved together in
+// Story Builder: the Story tab. Five parts, saved together in
 // .vgbuilder/story.json (shared folder and backups like the design doc):
 //   Bible     characters, locations, factions, items, lore; linked assets and entries
 //   Outline   acts > chapters > scenes, with status, cast, assets and dialogue
+//   Script    a script page per scene (script.js)
 //   Timeline  world history in world order, or in the order the player learns it
 //   Dialogue  branching dialogue and quest graphs, play-through, JSON export
 // Loaded before app.js; uses its globals (state, api, h, render…) only when called.
@@ -15,7 +16,7 @@ const STORY_TYPES = {
   item: { label: 'Items', one: 'Item', color: '#3fa7d6' },
   lore: { label: 'Lore', one: 'Lore', color: '#c86fd6' },
 };
-const STORY_PARTS = { bible: 'Story bible', outline: 'Outline', timeline: 'Timeline', dialogue: 'Dialogue & quests' };
+const STORY_PARTS = { bible: 'Story bible', outline: 'Outline', script: 'Script', timeline: 'Timeline', dialogue: 'Dialogue & quests' };
 const LEVELS = ['Act', 'Chapter', 'Scene'];
 const SCENE_STATUS = { idea: 'Idea', draft: 'Draft', done: 'Done' };
 const NODE_LABELS = {
@@ -115,7 +116,7 @@ async function storyCheckRemote(opts = {}) {
   if (document.visibilityState !== 'visible') return;
   const r = await api.story.check(st.pid).catch(() => null);
   if (!r || !r.changed || state.story !== st || st.saving) return;
-  const typing = $('.story') && $('.story').contains(document.activeElement) && /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName);
+  const typing = $('.story') && $('.story').contains(document.activeElement) && isTyping();
   if (!st.dirty && !typing) return storyReload('The story was updated somewhere else.');
   if (r.hash === st.dismissedHash) return;
   clearTimeout(st.timer);
@@ -235,7 +236,7 @@ function pickAssets(current, opts = {}) {
   const chosen = new Set(current);
   const items = buildItems().filter((i) => i.kind === 'file' && (!opts.images || IMAGE_EXTS.has(i.ext)));
   if (!items.length) {
-    toast(opts.images ? 'No images found in the project yet (PNG, JPG and similar).' : 'No assets found yet: scan the project first (Rescan).', true);
+    toast(opts.images ? 'No images found in the project yet (PNG, JPG and similar).' : 'No assets found yet: scan the project first (File > Rescan project folder).', true);
     return Promise.resolve(null);
   }
   const listBox = h('div', { class: 'story-pick-list' });
@@ -307,14 +308,14 @@ function viewStory() {
   const nav = h('div', { class: 'row story-nav' },
     h('div', { class: 'seg', role: 'tablist', 'aria-label': 'Story Builder' }, Object.entries(STORY_PARTS).map(([k, label]) =>
       h('button', { class: 'btn small' + (st.sub === k ? ' current' : ''), role: 'tab', 'aria-selected': String(st.sub === k), onclick: () => { st.sub = k; setUiPref('storyPart', k); renderMain(); } }, label,
-        h('span', { class: 'story-nav-count' }, { bible: d.entries.length, outline: d.outline.length, timeline: d.timeline.length, dialogue: d.graphs.length }[k] || '')))),
+        h('span', { class: 'story-nav-count' }, { bible: d.entries.length, outline: d.outline.length, script: d.outline.filter((b) => b.level === 2 && hasScript(b)).length, timeline: d.timeline.length, dialogue: d.graphs.length }[k] || '')))),
     h('div', { style: 'flex:1' }),
     h('button', { class: 'btn small', title: 'Story bible, outline and timeline as a Markdown file', onclick: async () => {
       flushStory();
       const p = await guard(() => api.saveFile(`${state.meta.name.replace(/[^\w-]+/g, '_')}_Story.md`, storyMarkdown(d)));
       if (p) savedToast(p);
     } }, 'Export .md'));
-  const part = { bible: viewBible, outline: viewOutline, timeline: viewTimeline, dialogue: viewDialogue }[st.sub](st, d);
+  const part = { bible: viewBible, outline: viewOutline, script: viewScript, timeline: viewTimeline, dialogue: viewDialogue }[st.sub](st, d);
   return h('div', { class: 'story' },
     nav,
     h('div', { id: 'story-remote' }, storyBanner()),
@@ -330,7 +331,7 @@ function storyPanes(list, editor) {
   requestAnimationFrame(() => {
     const scroller = items.querySelector('.story-items');
     if (scroller) keepScroll(scroller, st.sub + ':list');
-    keepScroll(ed, st.sub + ':editor:' + (st.sel[st.sub === 'bible' ? 'bible' : st.sub === 'outline' ? 'outline' : 'timeline'] || ''));
+    keepScroll(ed, st.sub + ':editor:' + (st.sel[st.sub === 'bible' ? 'bible' : st.sub === 'outline' || st.sub === 'script' ? 'outline' : 'timeline'] || '') + (st.sub === 'script' && st.scriptRead ? ':all' : ''));
   });
   return [items, ed];
 }
@@ -416,6 +417,8 @@ function entryEditor(st, d, e) {
   const graphs = d.graphs.filter((g) => g.nodes.some((n) => n.speaker === e.id));
   const backlinks = d.entries.filter((x) => x.id !== e.id && x.links.includes(e.id) && !e.links.includes(x.id));
   const achs = achievementsFor(e.id);
+  const said = e.type === 'character' ? scriptLinesOf(d, e) : [];
+  let oldName = e.name;
   return h('div', { class: 'story-form' },
     h('div', { class: 'row story-form-head' },
       h('span', { class: 'story-type-pill', style: `--dot:${t.color}` }, t.one),
@@ -433,7 +436,11 @@ function entryEditor(st, d, e) {
         storyChanged();
         renderMain();
       } }, 'Delete')),
-    storyInput(e, 'name', { id: 'story-entry-name', class: 'story-title-input', placeholder: `${t.one} name`, 'aria-label': 'Name' }, relabel),
+    storyInput(e, 'name', { id: 'story-entry-name', class: 'story-title-input', placeholder: `${t.one} name`, 'aria-label': 'Name', onchange: () => {
+      const n = renameInScripts(d, e, oldName);
+      oldName = e.name;
+      if (n) { storyChanged(); toast(`Renamed in ${plural(n, 'script line')} too.`); }
+    } }, relabel),
     storyInput(e, 'summary', { class: 'story-summary', placeholder: 'One line: who or what this is', 'aria-label': 'Summary' }),
     h('label', { class: 'field' }, h('span', null, 'Notes'),
       storyInput(e, 'body', { multiline: true, class: 'story-body', spellcheck: 'true', placeholder: e.type === 'character' ? 'Backstory, personality, goals, how they speak, look…' : e.type === 'location' ? 'What it looks and sounds like, who lives there, what happens here…' : 'Markdown works here: **bold**, lists, tables…' })),
@@ -448,7 +455,11 @@ function entryEditor(st, d, e) {
         scenes.map(([b, n]) => h('button', { class: 'linklike', onclick: () => { st.sub = 'outline'; st.sel.outline = b.id; renderMain(); } }, `${outlineLabel(b, n)}: ${blockTitle(b)}`)),
         events.map((x) => h('button', { class: 'linklike', onclick: () => { st.sub = 'timeline'; st.sel.timeline = x.id; renderMain(); } }, `Timeline: ${x.when ? x.when + ', ' : ''}${x.title || 'Untitled event'}`)),
         graphs.map((g) => h('button', { class: 'linklike', onclick: () => { st.sub = 'dialogue'; st.sel.graph = g.id; renderMain(); } }, `${g.kind === 'quest' ? 'Quest' : 'Dialogue'}: ${g.name || 'Untitled'}`)))
-      : null);
+      : null,
+    said.length ? h('div', { class: 'field story-appears' }, h('span', { class: 'story-label' }, `Says in the script (${plural(said.length, 'line')})`),
+      h('div', { class: 'script-said' }, said.map((x, i) => [
+        !i || said[i - 1].scene !== x.scene ? h('button', { class: 'linklike', onclick: () => { st.sub = 'script'; st.scriptRead = false; st.sel.outline = x.scene.id; renderMain(); } }, `${outlineLabel(x.scene, nums[d.outline.indexOf(x.scene)])}: ${blockTitle(x.scene)}`) : null,
+        h('div', null, x.text)]))) : null);
 }
 
 // ---------------------------------------------------------------- outline
@@ -500,6 +511,7 @@ function viewOutline(st, d) {
         h('div', { class: 'story-row-line' },
           h('span', { class: 'story-row-title ellipsis' }, blockTitle(b)),
           b.graph && d.graphs.some((g) => g.id === b.graph) ? h('span', { class: 'pill', title: 'This scene has a dialogue or quest' }, 'Dialogue') : null,
+          b.level === 2 && hasScript(b) ? h('span', { class: 'pill', title: 'This scene has a script' }, 'Script') : null,
           b.level === 2 ? h('span', { class: `pill status-${b.status}` }, SCENE_STATUS[b.status]) : null),
         loc.length || cast.length ? h('div', { class: 'muted story-row-meta ellipsis' }, [...loc.map(entryName), ...cast.slice(0, 4).map(entryName)].join(', ') + (cast.length > 4 ? ` +${cast.length - 4}` : '')) : null));
   });
@@ -571,7 +583,7 @@ function blockEditor(st, d, b, num, shift) {
         const i = o.indexOf(b);
         const end = blockEnd(o, i);
         const inner = end - i - 1;
-        if (!(await confirmBox(`Delete ${LEVELS[b.level].toLowerCase()}`, inner ? `Delete "${blockTitle(b)}" and the ${inner === 1 ? 'chapter or scene' : `${inner} chapters and scenes`} inside it?` : `Delete "${blockTitle(b)}"?`, 'Delete'))) return;
+        if (!(await confirmBox(`Delete ${LEVELS[b.level].toLowerCase()}`, inner ? `Delete "${blockTitle(b)}" and the ${inner === 1 ? 'chapter or scene' : `${inner} chapters and scenes`} inside it${o.slice(i, end).some(hasScript) ? ', with their scripts' : ''}?` : `Delete "${blockTitle(b)}"${hasScript(b) ? ' and its script' : ''}?`, 'Delete'))) return;
         const gone = new Set(o.splice(i, end - i).map((x) => x.id));
         for (const x of d.timeline) if (gone.has(x.scene)) x.scene = '';
         st.sel.outline = (o[i] || o[i - 1] || {}).id || null;
@@ -580,7 +592,8 @@ function blockEditor(st, d, b, num, shift) {
       } }, 'Delete')),
     storyInput(b, 'title', { id: 'story-block-title', class: 'story-title-input', placeholder: `${LEVELS[b.level]} title`, 'aria-label': 'Title' }, relabel),
     b.level === 2 ? h('div', { class: 'seg story-status-seg', role: 'radiogroup', 'aria-label': 'Status' }, Object.entries(SCENE_STATUS).map(([k, label]) =>
-      h('button', { class: 'btn small' + (b.status === k ? ' primary' : ''), role: 'radio', 'aria-checked': String(b.status === k), onclick: () => { b.status = k; storyChanged(); renderMain(); } }, label))) : null,
+      h('button', { class: 'btn small' + (b.status === k ? ' primary' : ''), role: 'radio', 'aria-checked': String(b.status === k), onclick: () => { b.status = k; storyChanged(); renderMain(); } }, label)),
+      h('button', { class: 'btn small', style: 'margin-left:12px', onclick: () => { st.sub = 'script'; st.scriptRead = false; renderMain(); } }, hasScript(b) ? 'Open script' : 'Write script')) : null,
     h('label', { class: 'field' }, h('span', null, b.level === 2 ? 'What happens' : 'Summary'),
       storyInput(b, 'summary', { multiline: true, class: 'story-body', spellcheck: 'true', placeholder: b.level === 2 ? 'What the player sees and does, what changes by the end of the scene…' : 'What this part of the story is about.' })),
     h('div', { class: 'story-cols' },

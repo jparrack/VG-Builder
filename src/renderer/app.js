@@ -301,7 +301,7 @@ function setClaims(list) {
 // Don't redraw under someone typing: a redraw would drop what they typed.
 function redrawForClaims() {
   clearTimeout(redrawForClaims.t);
-  if (/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName) || $('.modal-backdrop')) {
+  if (isTyping() || $('.modal-backdrop')) {
     redrawForClaims.t = setTimeout(redrawForClaims, 2000);
     return;
   }
@@ -750,9 +750,7 @@ function renderSidebar() {
         ? `v${state.appInfo.version}` + (state.appInfo.installed ? '' : state.appInfo.portable ? ' · portable' : ' · dev')
         : ''),
       updateBadge(),
-      storageBadge(),
-      h('button', { class: 'cog help', title: 'Keyboard shortcuts (?)', 'aria-label': 'Keyboard shortcuts', onclick: shortcutsDialog }, '?'),
-      h('button', { class: 'cog', title: 'App settings', 'aria-label': 'App settings', onclick: appSettingsDialog }, cogIcon())),
+      storageBadge()),
   );
 }
 
@@ -838,6 +836,8 @@ const SHORTCUTS = [
     ['Ctrl+F', 'Search assets'],
     ['F5', 'Rescan the project folder'],
     ['Esc', 'Clear the selection, or close a dialog'],
+    ['Ctrl+,', 'App settings'],
+    ['Alt / F10', 'Go to the menu bar'],
     ['?', 'Show this list'],
   ]],
   ['Assets', [
@@ -860,6 +860,12 @@ const SHORTCUTS = [
     ['Ctrl+S', 'Save now (it also saves by itself)'],
     ['Ctrl+Z / Ctrl+Y', 'Undo / redo in the current section'],
     ['Ctrl+] / Ctrl+[', 'Indent / outdent the selected lines'],
+  ]],
+  ['Script (Story)', [
+    ['Enter', 'Start the next line; on an empty line, change what it is'],
+    ['Tab / Shift+Tab', 'Change the kind of line'],
+    ['Ctrl+1 to Ctrl+6', 'Heading, action, character, parenthetical, dialogue, transition'],
+    ['Esc, then Tab', 'Leave the script'],
   ]],
   ['Dialogs', [
     ['Enter', 'Confirm, from a one-line text field'],
@@ -887,27 +893,6 @@ function storageBadge() {
     ? `Can't reach ${s.storage.dir}. Changes are saved on this PC${s.pending ? ` (${s.pending} waiting)` : ''} and upload when it's back.`
     : s.lastBackupError && s.backup.enabled ? `Last backup failed: ${s.lastBackupError}` : `Project data is kept in ${s.storage.dir}`;
   return h('button', { class: 'pill' + (warn ? ' warn' : ''), style: 'cursor:pointer;background:none', title, onclick: appSettingsDialog }, text);
-}
-
-function cogIcon() {
-  const NS = 'http://www.w3.org/2000/svg';
-  const svg = document.createElementNS(NS, 'svg');
-  svg.setAttribute('viewBox', '0 0 24 24');
-  svg.setAttribute('fill', 'none');
-  svg.setAttribute('stroke', 'currentColor');
-  svg.setAttribute('stroke-width', '1.8');
-  svg.setAttribute('stroke-linecap', 'round');
-  svg.setAttribute('stroke-linejoin', 'round');
-  svg.setAttribute('aria-hidden', 'true');
-  for (const [tag, attrs] of [
-    ['circle', { cx: 12, cy: 12, r: 3 }],
-    ['path', { d: 'M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z' }],
-  ]) {
-    const el = document.createElementNS(NS, tag);
-    for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
-    svg.append(el);
-  }
-  return svg;
 }
 
 // ---------------------------------------------------------------- app settings
@@ -1406,10 +1391,9 @@ function renderMain() {
   const topbar = h('div', { class: 'topbar' },
     h('h1', { title: state.meta.name }, state.meta.name),
     state.meta.engine ? h('span', { class: 'pill' }, state.meta.engine) : null,
+    state.view === 'settings' ? h('span', { class: 'muted' }, 'Project settings') : null,
     h('div', { class: 'spacer' }),
-    h('button', { class: 'btn', onclick: () => guard(() => api.shell.reveal(state.pid, '.')) }, 'Open folder'),
-    h('button', { class: 'btn', disabled: state.scanning, onclick: () => rescan() }, state.scanning ? 'Scanning…' : 'Rescan'),
-    h('button', { class: 'btn' + (state.view === 'settings' ? ' current' : ''), 'aria-pressed': String(state.view === 'settings'), onclick: () => switchView(state.view === 'settings' ? 'overview' : 'settings') }, 'Project settings'));
+    state.scanning ? h('span', { class: 'muted', role: 'status' }, 'Scanning…') : null);
   if (state.view === 'builds' && !isUnrealProject()) state.view = 'overview';
   const openMine = myOpenWork().length + mySections().length;
   const tabs = h('div', { class: 'tabs', role: 'tablist' }, VIEW_GROUPS.map((group, gi) => [
@@ -3316,6 +3300,9 @@ document.addEventListener('keydown', (e) => {
     // Text fields keep their own undo; elsewhere Ctrl+Z undoes the last batch edit.
     e.preventDefault();
     undoBatch();
+  } else if (e.ctrlKey && e.key === ',') {
+    e.preventDefault();
+    appSettingsDialog();
   } else if (e.key === 'F5') {
     e.preventDefault();
     rescan();
@@ -3330,7 +3317,7 @@ let pendingRescan = null;
 function onDiskChange(id) {
   if (id !== state.pid) return;
   clearTimeout(pendingRescan);
-  if (/INPUT|TEXTAREA/.test(document.activeElement.tagName) || $('.modal-backdrop')) {
+  if (isTyping() || $('.modal-backdrop')) {
     pendingRescan = setTimeout(() => onDiskChange(id), 2000);
     return;
   }

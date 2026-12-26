@@ -1409,6 +1409,7 @@ class Store extends EventEmitter {
 // ---- Story Builder data
 const STORY_TYPES = ['character', 'location', 'faction', 'item', 'lore'];
 const SCENE_STATUS = ['idea', 'draft', 'done'];
+const SCRIPT_TYPES = ['heading', 'action', 'character', 'paren', 'dialogue', 'transition']; // src/renderer/script.js
 const NODE_TYPES = ['start', 'line', 'choice', 'check', 'set', 'end'];
 const ids = (a, max = 200) => (Array.isArray(a) ? [...new Set(a.map((x) => str(x, 100)).filter(Boolean))].slice(0, max) : []);
 const rels = (a) => (Array.isArray(a) ? [...new Set(a.map((x) => str(x, 1000).replace(/\\/g, '/')).filter(Boolean))].slice(0, 200) : []);
@@ -1438,6 +1439,7 @@ function cleanStory(d, stampNow) {
       entries: ids(b.entries),
       assets: rels(b.assets),
       graph: str(b.graph, 100),
+      script: list(b.script, 5000, (l) => ({ t: SCRIPT_TYPES.includes(l.t) ? l.t : 'action', text: str(l.text, 20000).replace(/\s*[\r\n]+\s*/g, ' ') })),
     })),
     timeline: list(d.timeline, 3000, (t) => ({
       id: str(t.id, 100) || uid(),

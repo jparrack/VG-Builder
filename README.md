@@ -28,6 +28,7 @@ A Windows desktop app that tracks the **assets** and the **tools** used in your 
 - **Story Builder** (the Story tab), for story-based games. Saved as you type to `.vgbuilder/story.json`, and handled like the design doc: shared folder, backups, and **This file has been updated** when another PC saves it. **Export .md** writes the bible, outline and timeline as one Markdown file.
   - **Story bible:** characters, locations, factions, items and lore. Each entry has a one-line summary, notes, tags, linked assets (a character's sprites, model or voice lines), and related entries. It shows where the entry appears: scenes, timeline events and dialogue lines. Deleting an entry also removes it from those.
   - **Outline:** acts, chapters and scenes in play order, numbered (Act 2, Chapter 2.1, Scene 2.1.3). Each scene has a status (Idea, Draft, Done), with a progress bar for the whole story, plus who and where, the assets it needs, and its dialogue or quest. Drag a row to move it with everything inside it, or use Alt+↑/↓.
+  - **Script:** a script page for each scene in the outline, laid out like a screenplay: scene headings, action, characters, parentheticals, dialogue and transitions. Enter starts the next line and Tab changes what kind of line it is. Characters and locations are suggested from the story bible as you type, new ones can be added on the spot, and both go in the scene's Who and where. Renaming one in the bible renames it in the scripts, and a character's page lists everything they say. **Read all** shows the whole script in play order. **Export** saves it as a [Fountain](https://fountain.io) file, which screenwriting apps can open. Copying several lines copies Fountain too, and pasted Fountain keeps its line types.
   - **Timeline:** world history in the order things happened. Link each event to the scene that reveals it, then switch to **Player order** to see what the player learns, and when.
   - **Dialogue & quests:** branching conversations and quests as boxes and arrows. Box types are Line (with a speaker from the bible), Choice (each arrow out is an option), Check (a condition on each arrow, or "else"), Set (effects like `met_mira = true`) and End. Drag boxes to move them, and drag from a box's right-hand dot to connect it. Boxes that lead nowhere or can't be reached are flagged. **Play** walks through it as the player would. **Export JSON** saves each box with its arrows out, for your engine.
   - The design doc's **Insert…** menu adds the characters, locations or factions list, the plot outline or the timeline. An asset's details list where it's used **In the story**.
@@ -86,9 +87,9 @@ A Windows desktop app that tracks the **assets** and the **tools** used in your 
 - **Status in words**: asset tiles show the status as a word (WIP, Approved…) as well as a colour. Grid / List is a two-way switch.
 - **Saved files**: notices for exported credits, CSV and design docs have **Show in folder**.
 - **Sidebar issue counts**: each project shows how many issues it has to resolve, the same count as its Overview.
-- **Keyboard shortcuts**: press **?** (or the ? button at the bottom of the sidebar) for the list.
+- **Menu bar**: **File** has Add project, Open project folder, Rescan project folder (F5), Project settings and App settings (Ctrl+,). **Help** has Keyboard shortcuts (or press **?**) and Check for updates. Alt or F10 goes to it from the keyboard.
 - **Live updates**: the project folder is watched and rescanned when files change.
-- **App settings** (cog at the bottom of the sidebar): theme (System, Dark or Light) and interface size (90–125%). They apply immediately and are saved in `config.json`.
+- **App settings** (File menu): theme (System, Dark or Light) and interface size (90–125%). They apply immediately and are saved in `config.json`.
 
 ## Where data lives
 
@@ -96,7 +97,7 @@ A Windows desktop app that tracks the **assets** and the **tools** used in your 
 - `<project>/.vgbuilder/claims/<PC>-<user>.json` holds that PC's "I'm working on this" marks. Each PC writes only its own file, so marks never overwrite each other, on a share or in Git. In shared mode the file is also copied to `<folder>/VG Builder/projects/<id>/claims/`.
 - `%APPDATA%/VG Builder/config.json` holds the list of projects and the shared tool library.
 
-### Shared folder and backups (App settings, cog in the sidebar)
+### Shared folder and backups (File > App settings)
 
 Any folder works: a network (Samba) share or mapped drive, or a Dropbox, OneDrive or Google Drive folder.
 

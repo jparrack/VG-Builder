@@ -126,6 +126,12 @@ Still open:
   variables list for conditions and effects; export to engine formats
   (Ink, Yarn Spinner, Dialogic); voice-line asset per dialogue line;
   portraits in the bible list.
+- ~~**Script writer**~~ done in 0.12.0: a Script part in the Story tab, with a
+  screenplay page per scene (src/renderer/script.js), story bible links and
+  Fountain export. Follow-ups: PDF export; a voice recording sheet (CSV) and
+  line counts per character; estimated runtime; turning a scene into a
+  dialogue graph; reading and drafting scripts through the Claude
+  integration; importing a Fountain file.
 - ~~**Achievements**~~ done in 0.10.1: an Achievements tab with platform
   fields (API name, icons, points, trophy grade, hidden), progress and
   unlock rules, missable notes, story links, status, checks, and CSV/JSON
