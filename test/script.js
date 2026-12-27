@@ -59,6 +59,16 @@ assert.ok(!doc.includes('Empty'), 'unwritten scenes are left out');
 d.outline[1].script = [L('action', 'No heading.')];
 assert.match(S.scriptDocument('X', d, ['a', 'b', 'c']), /### b\n\n\.DOCKS\n\nNo heading\./);
 
+// ---- a scene's one list of dialogues and quests
+{
+  const old = cleanStory({ outline: [{ id: 's', level: 2, graph: 'q' }, { id: 't', level: 2, graph: 'deleted' }], graphs: [{ id: 'q', kind: 'quest' }, { id: 'g', scene: 's' }] });
+  assert.deepEqual(old.outline.map((b) => [b.graphs, b.graph]), [[['q', 'g'], 'q'], [[], '']], 'the old single link and the one built from the script become one list');
+  assert.deepEqual(cleanStory(old).outline, old.outline, 'the same after saving again');
+  old.outline[0].graphs = [];
+  old.graphs[1].scene = '';
+  assert.deepEqual([cleanStory(old).outline[0].graphs, cleanStory(old).outline[0].graph], [[], ''], 'taking them out sticks');
+}
+
 // ---- a dialogue that follows its scene
 {
   let ids = 0;
@@ -76,7 +86,7 @@ assert.match(S.scriptDocument('X', d, ['a', 'b', 'c']), /### b\n\n\.DOCKS\n\nNo 
   const box = (t) => g.nodes.find((n) => n.text === t);
   const link = (a, b, label = '') => g.edges.push({ id: id(), from: a.id, to: b.id, label, cond: '' });
   const sync = () => S.syncGraph(x, g, id);
-  assert.equal(sc.graph, g.id);
+  assert.deepEqual(sc.graphs, [g.id]);
   assert.equal(path(), 'One. Two. Three. end');
   assert.deepEqual([box('One.').speaker, box('One.').who, box('Three.').speaker, box('Three.').who], ['mira', '', '', 'Guard']);
   assert.equal(sync(), false, 'nothing to do twice');
@@ -143,9 +153,9 @@ assert.match(S.scriptDocument('X', d, ['a', 'b', 'c']), /### b\n\n\.DOCKS\n\nNo 
   assert.ok(!g.scene && !g.nodes.some((n) => n.src || n.gone));
 
   // A quest already chosen for the scene stays, and a long scene is quick.
-  const long = { entries: [], graphs: [{ id: 'q', name: 'Quest', kind: 'quest', nodes: [], edges: [] }], outline: [{ id: 's', level: 2, graph: 'q', script: [C('A'), ...Array.from({ length: 1400 }, (_, i) => D('Line ' + i))] }] };
+  const long = { entries: [], graphs: [{ id: 'q', name: 'Quest', kind: 'quest', nodes: [], edges: [] }], outline: [{ id: 's', level: 2, graphs: ['q'], script: [C('A'), ...Array.from({ length: 1400 }, (_, i) => D('Line ' + i))] }] };
   const lg = S.buildLinkedGraph(long, long.outline[0], '', id);
-  assert.equal(long.outline[0].graph, 'q');
+  assert.deepEqual(long.outline[0].graphs, ['q', lg.id]);
   long.outline[0].script.reverse();
   long.outline[0].script.unshift(C('B'));
   const t = Date.now();

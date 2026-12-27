@@ -135,6 +135,11 @@ Still open:
   page makes a dialogue that follows the script (syncGraph in
   src/renderer/script.js). The script owns the words, the graph the
   branching. Follow-up: parentheticals as delivery notes on the boxes.
+- ~~**Outline and script on one page**~~ done in 0.14.0: a scene has Notes and Script
+  tabs, and one list of its dialogues and quests (scene.graphs in
+  story.json; scene.graph, the first of them, is still written for older
+  versions). Follow-ups: live story lists in the design doc instead of
+  pasted copies; import missions and characters from the design doc.
 - ~~**Achievements**~~ done in 0.10.1: an Achievements tab with platform
   fields (API name, icons, points, trophy grade, hidden), progress and
   unlock rules, missable notes, story links, status, checks, and CSV/JSON

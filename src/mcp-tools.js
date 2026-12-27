@@ -332,7 +332,7 @@ const handlers = {
       out.bible = d.entries.map((e) => ({ id: e.id, type: e.type, name: e.name, summary: e.summary, body: e.body, tags: e.tags, related: e.links.map(name).filter(Boolean), assets: e.assets }));
     }
     if (part === 'all' || part === 'outline') {
-      out.outline = d.outline.map((x, i) => ({ id: x.id, level: LEVEL_NAMES[x.level], number: nums[i], title: x.title, status: x.level === 2 ? x.status : undefined, summary: x.summary, who: x.entries.map(name).filter(Boolean), assets: x.assets }));
+      out.outline = d.outline.map((x, i) => ({ id: x.id, level: LEVEL_NAMES[x.level], number: nums[i], title: x.title, status: x.level === 2 ? x.status : undefined, summary: x.summary, who: x.entries.map(name).filter(Boolean), assets: x.assets, dialogueAndQuests: x.graphs.length ? x.graphs.map((gid) => { const g = d.graphs.find((y) => y.id === gid); return `${g.kind}: ${g.name || 'Untitled'}`; }) : undefined }));
     }
     if (part === 'all' || part === 'timeline') {
       out.timeline = d.timeline.map((t) => {
@@ -391,7 +391,7 @@ const handlers = {
       if (a.id && !x) fail(`No outline item with id ${a.id}.`);
       const isNew = !x;
       if (!x) {
-        x = { id: uid(), level: LEVELS[a.level || 'scene'], title: '', summary: '', status: 'idea', entries: [], assets: [], graph: '' };
+        x = { id: uid(), level: LEVELS[a.level || 'scene'], title: '', summary: '', status: 'idea', entries: [], assets: [], graphs: [] };
         let at = o.length;
         if (a.after) {
           const ref = pick(o, a.after, 'title', 'outline item');

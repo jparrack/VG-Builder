@@ -153,10 +153,10 @@ function storyRef(sd, id) {
   if (i >= 0) {
     const b = sd.outline[i];
     const n = outlineNumbers(sd.outline)[i];
-    return { label: `${outlineLabel(b, n)}: ${blockTitle(b)}`, open: () => { state.story.sub = 'outline'; state.story.sel.outline = b.id; state.view = 'story'; render(); } };
+    return { label: `${outlineLabel(b, n)}: ${blockTitle(b)}`, open: () => { state.view = 'story'; openScene(state.story, b.id, 'notes'); render(); } };
   }
   const g = sd.graphs.find((x) => x.id === id);
-  if (g) return { label: `${g.kind === 'quest' ? 'Quest' : 'Dialogue'}: ${g.name || 'Untitled'}`, open: () => { state.story.sub = 'dialogue'; state.story.sel.graph = g.id; state.view = 'story'; render(); } };
+  if (g) return { label: `${g.kind === 'quest' ? 'Quest' : 'Dialogue'}: ${g.name || 'Untitled'}`, open: () => { state.view = 'story'; openGraph(state.story, g); render(); } };
   return null;
 }
 function pickStoryRefs(current) {

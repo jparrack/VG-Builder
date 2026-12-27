@@ -99,6 +99,7 @@ function startServer(userDir) {
   assert.deepEqual(story.outline.map((x) => `${x.level} ${x.number} ${x.title}`), ['act 1 Departure', 'scene 1.1 The docks', 'act 2 Landfall']);
   assert.deepEqual(story.outline[1].who, ['Kit', 'Port Halcyon']);
   assert.equal(story.timeline[0].revealedIn, 'scene 1.1: The docks');
+  assert.equal(story.outline[1].dialogueAndQuests, undefined, 'none yet');
   assert.deepEqual(story.bible.find((e) => e.name === 'Port Halcyon').related, ['Kit']);
 
   // achievements

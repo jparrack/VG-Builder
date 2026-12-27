@@ -1416,9 +1416,20 @@ const rels = (a) => (Array.isArray(a) ? [...new Set(a.map((x) => str(x, 1000).re
 const num = (v) => (Number.isFinite(Number(v)) ? Math.round(Number(v)) : 0);
 const list = (a, max, fn) => (Array.isArray(a) ? a.filter((x) => x && typeof x === 'object').slice(0, max).map(fn) : []);
 
+// A scene's dialogues and quests: scene.graphs. Before 0.14 a scene had one, scene.graph; it's still written
+// (the first one), so an older version on another PC finds something there.
+function linkScenes(d) {
+  const known = new Set(d.graphs.map((g) => g.id));
+  for (const b of d.outline) {
+    const built = d.graphs.filter((g) => g.scene === b.id).map((g) => g.id); // made from its script: always in its list
+    b.graphs = [...new Set([...b.graphs, ...built])].filter((id) => known.has(id));
+    b.graph = b.graphs[0] || '';
+  }
+  return d;
+}
 function cleanStory(d, stampNow) {
   d = d && typeof d === 'object' ? d : {};
-  return {
+  return linkScenes({
     updatedAt: stampNow ? new Date().toISOString() : str(d.updatedAt),
     entries: list(d.entries, 2000, (e) => ({
       id: str(e.id, 100) || uid(),
@@ -1438,7 +1449,7 @@ function cleanStory(d, stampNow) {
       status: SCENE_STATUS.includes(b.status) ? b.status : 'idea',
       entries: ids(b.entries),
       assets: rels(b.assets),
-      graph: str(b.graph, 100),
+      graphs: ids(Array.isArray(b.graphs) ? b.graphs : [b.graph]),
       script: list(b.script, 5000, (l) => ({ t: SCRIPT_TYPES.includes(l.t) ? l.t : 'action', text: str(l.text, 20000).replace(/\s*[\r\n]+\s*/g, ' ') })),
     })),
     timeline: list(d.timeline, 3000, (t) => ({
@@ -1468,7 +1479,7 @@ function cleanStory(d, stampNow) {
       edges: list(g.edges, 5000, (e) => ({ id: str(e.id, 100) || uid(), from: str(e.from, 100), to: str(e.to, 100), label: str(e.label, 2000), cond: str(e.cond, 1000) }))
         .filter((e) => e.from && e.to),
     })),
-  };
+  });
 }
 
 // ---- Achievements data

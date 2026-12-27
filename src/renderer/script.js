@@ -1,7 +1,7 @@
 'use strict';
 /* global window, document, module */
-// The Script part of the Story tab: each scene in the outline has a script
-// page, kept with the scene in .vgbuilder/story.json as a list of lines:
+// The Script half of a scene, on the Story page's Outline & script part: each
+// scene in the outline has a script page, kept with the scene in .vgbuilder/story.json as a list of lines:
 //   scene.script = [{ t: 'heading' | 'action' | 'character' | 'paren' | 'dialogue' | 'transition', text }]
 // Names are plain text, matched to the story bible without regard to case.
 // The first half (format, no DOM) is also loaded by test/script.js.
@@ -284,7 +284,7 @@ function buildLinkedGraph(d, b, name, makeId) {
   const g = { id: makeId(), name, kind: 'dialogue', scene: b.id, nodes: [start, end], edges: [{ id: makeId(), from: start.id, to: end.id, label: '', cond: '' }] };
   placeInRows(g);
   d.graphs.push(g);
-  if (!d.graphs.some((x) => x.id === b.graph)) b.graph = g.id; // a quest or dialogue chosen for the scene stays
+  b.graphs = [...(b.graphs || []), g.id]; // next to any quest or dialogue the scene already has
   syncGraph(d, g, makeId);
   return g;
 }
@@ -292,59 +292,19 @@ function buildLinkedGraph(d, b, name, makeId) {
 if (typeof module !== 'undefined') module.exports = { spokenLines, linkedGraph, syncGraph, buildLinkedGraph, unlinkGraph, scriptToFountain, fountainToScript, scriptLinesOf, renameInScripts, scriptDocument, headingParts, speakerName };
 
 // ------------------------------------------------------------------- view
-/* global $, h, state, api, guard, plural, toast, newId, savedToast, renderMain, storyPanes, storyEmpty, storyChanged, flushStory, storyInput, outlineNumbers, outlineLabel, blockTitle, blockEnd, SCENE_STATUS */
+/* global $, h, state, api, guard, plural, toast, newId, savedToast, renderMain, storyChanged, sceneMeta, outlineLabel, blockTitle */
 const SCRIPT_NEXT = { heading: 'action', action: 'action', character: 'dialogue', paren: 'dialogue', dialogue: 'character', transition: 'action' };
 const SCRIPT_TAB = ['action', 'character', 'paren', 'dialogue', 'transition', 'heading'];
 const SCRIPT_HINT = { heading: 'INT. PLACE - DAY', action: 'What the player sees and hears', character: 'Character', paren: 'how they say it', dialogue: 'What they say', transition: 'CUT TO:' };
 const SCRIPT_TIMES = ['DAY', 'NIGHT', 'DAWN', 'DUSK', 'MORNING', 'EVENING', 'CONTINUOUS', 'LATER'];
 const SCRIPT_CUTS = ['CUT TO:', 'SMASH CUT TO:', 'MATCH CUT TO:', 'DISSOLVE TO:', 'FADE IN:', 'FADE OUT.', 'FADE TO BLACK.'];
 
-const scriptMeta = (b) => (hasScript(b) ? plural(scriptWords(b), 'word') : 'Not written');
+const scriptMeta = (b) => (hasScript(b) ? plural(scriptWords(b), 'word') : '');
 
 const scriptProgress = (d) => {
   const scenes = d.outline.filter((b) => b.level === 2);
   return `${scenes.filter(hasScript).length} of ${plural(scenes.length, 'scene')} written`;
 };
-
-function viewScript(st, d) {
-  const o = d.outline;
-  const nums = outlineNumbers(o);
-  const scenes = o.filter((b) => b.level === 2);
-  // The scene chosen in the outline, or the first one from there on.
-  const from = Math.max(0, o.findIndex((b) => b.id === st.sel.outline));
-  const sel = o.slice(from).find((b) => b.level === 2) || scenes[0] || null;
-  if (sel) st.sel.outline = sel.id;
-  const open = (b) => { st.sel.outline = b.id; st.scriptRead = false; renderMain(); };
-  const add = () => {
-    const b = { id: newId(), level: 2, title: '', summary: '', status: 'draft', entries: [], assets: [], graph: '', script: [] };
-    o.splice(sel ? blockEnd(o, o.indexOf(sel)) : o.length, 0, b);
-    storyChanged();
-    open(b);
-    setTimeout(() => { const n = $('#script-title'); if (n) n.focus(); });
-  };
-  const written = scenes.filter(hasScript).length;
-  const list = [
-    h('div', { class: 'story-outline-head' },
-      h('div', { class: 'row', style: 'gap:6px;flex-wrap:wrap' },
-        h('button', { class: 'btn small primary', style: 'flex:none', title: 'Add a scene after this one', onclick: add }, '+ Scene'),
-        h('button', { class: 'btn small' + (st.scriptRead ? ' current' : ''), style: 'flex:none', 'data-written': '', hidden: !written, 'aria-pressed': String(!!st.scriptRead), title: 'The whole script in play order', onclick: () => { st.scriptRead = !st.scriptRead; renderMain(); } }, 'Read all')),
-      scenes.length ? h('div', { class: 'muted', style: 'font-size:12px', id: 'script-written' }, scriptProgress(d)) : null),
-    h('div', { class: 'story-items story-rows' }, o.map((b, i) => (b.level < 2
-      ? h('div', { class: `script-group lvl-${b.level}` }, `${outlineLabel(b, nums[i])}: ${blockTitle(b)}`)
-      : h('button', { class: 'story-item' + (b === sel && !st.scriptRead ? ' active' : ''), 'data-bid': b.id, onclick: () => open(b) },
-        h('span', { class: 'story-row-num' }, nums[i]),
-        h('span', { class: 'ellipsis story-item-name' }, blockTitle(b)),
-        h('span', { class: 'muted story-item-meta' }, scriptMeta(b)))))),
-  ];
-  if (!sel) {
-    return storyEmpty('Write your script',
-      'Write scenes and cutscenes line by line: what happens, who speaks, and what they say. Each scene in your outline gets its own page, and names come from the story bible.',
-      ['Write the first scene', add]);
-  }
-  if (st.scriptRead && written) return storyPanes(list, scriptReader(d, nums, open));
-  st.scriptRead = false;
-  return storyPanes(list, scriptScene(st, d, sel, nums[o.indexOf(sel)]));
-}
 
 const scriptLineEl = (l) => h('div', { class: `sl t-${l.t}` + (l.text ? '' : ' blank'), 'data-t': l.t, 'data-hint': SCRIPT_HINT[l.t] }, l.text || h('br'));
 
@@ -358,44 +318,27 @@ function scriptReader(d, nums, open) {
   }));
 }
 
-function scriptScene(st, d, b, num) {
-  const row = () => $(`.story-item[data-bid="${CSS.escape(b.id)}"]`);
+/** A scene's Script tab. */
+function scriptScene(st, d, b) {
+  const row = () => $(`.story-row[data-bid="${CSS.escape(b.id)}"]`);
   const count = h('span', { class: 'muted', style: 'font-size:12px' });
   const linked = linkedGraph(d, b);
-  const openDialogue = (g) => { st.sub = 'dialogue'; st.sel.graph = g.id; st.sel.node = null; st.sel.edge = null; renderMain(); };
   const dialogueBtn = linked
-    ? h('button', { class: 'btn small', title: 'This scene\'s dialogue. It follows the script as you write.', onclick: () => openDialogue(linked) }, 'Open dialogue')
-    : h('button', { class: 'btn small', title: 'Make a dialogue from this scene\'s spoken lines, to add player choices to. It then follows the script as you write.', onclick: () => {
-      const n = spokenLines(d, b).length;
-      if (n > LINKED_MAX) return toast(`This scene has ${n.toLocaleString()} spoken lines, and a dialogue holds ${LINKED_MAX.toLocaleString()}. Split the scene first.`, true);
-      const g = buildLinkedGraph(d, b, blockTitle(b), newId);
-      storyChanged();
-      openDialogue(g);
-    } }, 'Build dialogue');
+    ? h('button', { class: 'btn small', title: 'This scene\'s dialogue. It follows the script as you write.', onclick: () => openGraph(st, linked) }, 'Open dialogue')
+    : h('button', { class: 'btn small', title: 'Make a dialogue from this scene\'s spoken lines, to add player choices to. It then follows the script as you write.', onclick: () => { const g = buildDialogue(d, b); if (g) openGraph(st, g); } }, 'Build dialogue');
   const editor = scriptEditor(st, d, b, () => {
     count.textContent = hasScript(b) ? `${scriptMeta(b)}, ${plural(b.script.filter((l) => l.t === 'dialogue' && l.text.trim()).length, 'line')} of dialogue` : '';
-    const m = row() && $('.story-item-meta', row());
-    if (m) m.textContent = scriptMeta(b);
+    const m = row() && $('.story-row-meta', row());
+    if (m) { m.textContent = sceneMeta(d, b); m.hidden = !m.textContent; }
     if ($('#script-written')) $('#script-written').textContent = scriptProgress(d);
     const any = d.outline.some((x) => x.level === 2 && hasScript(x));
     document.querySelectorAll('[data-written]').forEach((x) => { x.hidden = !any; });
     if (!linked) dialogueBtn.hidden = !spokenLines(d, b).length;
   });
-  return h('div', { class: 'story-form' },
-    h('div', { class: 'row story-form-head' },
-      h('span', { class: 'story-type-pill' }, outlineLabel(b, num)),
-      count,
-      h('div', { style: 'flex:1' }),
-      dialogueBtn,
-      h('button', { class: 'btn small', onclick: () => { st.sub = 'outline'; renderMain(); } }, 'Scene notes')),
-    storyInput(b, 'title', { id: 'script-title', class: 'story-title-input', placeholder: 'Scene title', 'aria-label': 'Scene title' }, () => {
-      const el = row() && $('.story-item-name', row());
-      if (el) el.textContent = blockTitle(b);
-    }),
-    h('div', { class: 'seg story-status-seg', role: 'radiogroup', 'aria-label': 'Status' }, Object.entries(SCENE_STATUS).map(([k, label]) =>
-      h('button', { class: 'btn small' + (b.status === k ? ' current' : ''), role: 'radio', 'aria-checked': String(b.status === k), onclick: () => { b.status = k; storyChanged(); renderMain(); } }, label))),
+  return [
+    h('div', { class: 'row script-top' }, count, h('div', { style: 'flex:1' }), dialogueBtn),
     b.summary.trim() ? h('details', { class: 'script-summary' }, h('summary', null, 'What happens'), h('div', { class: 'muted' }, b.summary.trim())) : null,
-    editor);
+    editor];
 }
 
 // ----------------------------------------------------------------- editor

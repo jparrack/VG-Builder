@@ -1,10 +1,10 @@
 'use strict';
 /* global window, document */
-// Story Builder: the Story tab. Five parts, saved together in
+// Story Builder: the Story page. Four parts, saved together in
 // .vgbuilder/story.json (shared folder and backups like the design doc):
 //   Bible     characters, locations, factions, items, lore; linked assets and entries
-//   Outline   acts > chapters > scenes, with status, cast, assets and dialogue
-//   Script    a script page per scene (script.js)
+//   Outline   acts > chapters > scenes. A scene has notes (status, cast, assets,
+//             its dialogues and quests) and a script page (script.js)
 //   Timeline  world history in world order, or in the order the player learns it
 //   Dialogue  branching dialogue and quest graphs, play-through, JSON export
 // Loaded before app.js; uses its globals (state, api, h, render…) only when called.
@@ -16,7 +16,7 @@ const STORY_TYPES = {
   item: { label: 'Items', one: 'Item', color: '#3fa7d6' },
   lore: { label: 'Lore', one: 'Lore', color: '#c86fd6' },
 };
-const STORY_PARTS = { bible: 'Story bible', outline: 'Outline', script: 'Script', timeline: 'Timeline', dialogue: 'Dialogue & quests' };
+const STORY_PARTS = { bible: 'Story bible', outline: 'Outline & script', timeline: 'Timeline', dialogue: 'Dialogue & quests' };
 const LEVELS = ['Act', 'Chapter', 'Scene'];
 const SCENE_STATUS = { idea: 'Idea', draft: 'Draft', done: 'Done' };
 const NODE_LABELS = {
@@ -199,6 +199,34 @@ function blockEnd(outline, i) {
   return j;
 }
 
+// A scene's dialogues and quests.
+const sceneGraphs = (d, b) => (b.graphs || []).map((id) => d.graphs.find((g) => g.id === id)).filter(Boolean);
+// The small line under a scene in the list: where and who, then what's written for it.
+function sceneMeta(d, b) {
+  const es = b.entries.map((id) => entryById(d, id)).filter(Boolean);
+  const cast = es.filter((e) => e.type !== 'location');
+  const names = [...es.filter((e) => e.type === 'location'), ...cast.slice(0, 4)].map(entryName).join(', ') + (cast.length > 4 ? ` +${cast.length - 4}` : '');
+  const gs = sceneGraphs(d, b);
+  const n = (k) => gs.filter((g) => g.kind === k).length;
+  return [names, b.level === 2 ? scriptMeta(b) : '', n('dialogue') ? plural(n('dialogue'), 'dialogue') : '', n('quest') ? plural(n('quest'), 'quest') : ''].filter(Boolean).join(' · ');
+}
+// Show an act, chapter or scene; tab: 'notes' or 'script', or as it was.
+function openScene(st, id, tab) {
+  st.sub = 'outline';
+  setUiPref('storyPart', 'outline');
+  st.sel.outline = id;
+  st.scriptRead = false;
+  if (tab) st.sceneTab = tab;
+  renderMain();
+}
+function openGraph(st, g) {
+  st.sub = 'dialogue';
+  setUiPref('storyPart', 'dialogue');
+  Object.assign(st.sel, { graph: g.id, node: null, edge: null });
+  renderMain();
+}
+const graphLabel = (g) => `${g.kind === 'quest' ? 'Quest' : 'Dialogue'}: ${g.name || 'Untitled'}`;
+
 function assetByRel(rel) {
   return buildItems().find((i) => i.kind !== 'external' && i.rel === rel) || null;
 }
@@ -296,9 +324,13 @@ function storyInput(obj, key, attrs = {}, after) {
 function storyTabs() {
   const st = storyOf(state.pid);
   if (!st || st.loading) return null;
-  st.sub = st.sub || (STORY_PARTS[uiPref('storyPart', 'bible')] ? uiPref('storyPart', 'bible') : 'bible');
+  if (!st.sub) {
+    const last = uiPref('storyPart', 'bible');
+    if (last === 'script') st.sceneTab = 'script'; // its own part before 0.14
+    st.sub = last === 'script' ? 'outline' : STORY_PARTS[last] ? last : 'bible';
+  }
   const d = st.data;
-  const count = { bible: d.entries.length, outline: d.outline.length, script: d.outline.filter((b) => b.level === 2 && hasScript(b)).length, timeline: d.timeline.length, dialogue: d.graphs.length };
+  const count = { bible: d.entries.length, outline: d.outline.length, timeline: d.timeline.length, dialogue: d.graphs.length };
   return h('div', { class: 'tabs', role: 'tablist', 'aria-label': 'Story' }, Object.entries(STORY_PARTS).map(([k, label]) =>
     h('button', { class: 'tab' + (st.sub === k ? ' active' : ''), role: 'tab', 'aria-selected': String(st.sub === k), onclick: () => { st.sub = k; setUiPref('storyPart', k); renderMain(); } }, label,
       h('span', { class: 'story-nav-count' }, count[k] || ''))));
@@ -340,7 +372,7 @@ function viewStory() {
   }
   if (st.loading) return h('div', { class: 'empty' }, 'Loading…');
   const d = st.data;
-  const part = { bible: viewBible, outline: viewOutline, script: viewScript, timeline: viewTimeline, dialogue: viewDialogue }[st.sub](st, d);
+  const part = { bible: viewBible, outline: viewOutline, timeline: viewTimeline, dialogue: viewDialogue }[st.sub](st, d);
   return h('div', { class: 'story' },
     h('div', { id: 'story-remote' }, storyBanner()),
     h('div', { class: 'story-part story-' + st.sub }, part));
@@ -361,7 +393,7 @@ function storyPanes(list, editor) {
   requestAnimationFrame(() => {
     const scroller = items.querySelector('.story-items');
     if (scroller) keepScroll(scroller, st.sub + ':list');
-    keepScroll(ed, st.sub + ':editor:' + (st.sel[st.sub === 'bible' ? 'bible' : st.sub === 'outline' || st.sub === 'script' ? 'outline' : 'timeline'] || '') + (st.sub === 'script' && st.scriptRead ? ':all' : ''));
+    keepScroll(ed, st.sub + ':editor:' + (st.sel[st.sub] || '') + (st.sub === 'outline' ? (st.scriptRead ? ':all' : ':' + (st.sceneTab || 'notes')) : ''));
   });
   return [items, ed];
 }
@@ -481,13 +513,13 @@ function entryEditor(st, d, e) {
     scenes.length || events.length || graphs.length || achs.length
       ? h('div', { class: 'field story-appears' }, h('span', { class: 'story-label' }, 'Appears in'),
         achs.map((x) => h('button', { class: 'linklike', onclick: () => openAchievement(x.id) }, `Achievement: ${achTitle(x)}`)),
-        scenes.map(([b, n]) => h('button', { class: 'linklike', onclick: () => { st.sub = 'outline'; st.sel.outline = b.id; renderMain(); } }, `${outlineLabel(b, n)}: ${blockTitle(b)}`)),
+        scenes.map(([b, n]) => h('button', { class: 'linklike', onclick: () => openScene(st, b.id, 'notes') }, `${outlineLabel(b, n)}: ${blockTitle(b)}`)),
         events.map((x) => h('button', { class: 'linklike', onclick: () => { st.sub = 'timeline'; st.sel.timeline = x.id; renderMain(); } }, `Timeline: ${x.when ? x.when + ', ' : ''}${x.title || 'Untitled event'}`)),
-        graphs.map((g) => h('button', { class: 'linklike', onclick: () => { st.sub = 'dialogue'; st.sel.graph = g.id; renderMain(); } }, `${g.kind === 'quest' ? 'Quest' : 'Dialogue'}: ${g.name || 'Untitled'}`)))
+        graphs.map((g) => h('button', { class: 'linklike', onclick: () => openGraph(st, g) }, graphLabel(g))))
       : null,
     said.length ? h('div', { class: 'field story-appears' }, h('span', { class: 'story-label' }, `Says in the script (${plural(said.length, 'line')})`),
       h('div', { class: 'script-said' }, said.map((x, i) => [
-        !i || said[i - 1].scene !== x.scene ? h('button', { class: 'linklike', onclick: () => { st.sub = 'script'; st.scriptRead = false; st.sel.outline = x.scene.id; renderMain(); } }, `${outlineLabel(x.scene, nums[d.outline.indexOf(x.scene)])}: ${blockTitle(x.scene)}`) : null,
+        !i || said[i - 1].scene !== x.scene ? h('button', { class: 'linklike', onclick: () => openScene(st, x.scene.id, 'script') }, `${outlineLabel(x.scene, nums[d.outline.indexOf(x.scene)])}: ${blockTitle(x.scene)}`) : null,
         h('div', null, x.text)]))) : null);
 }
 
@@ -495,19 +527,22 @@ function entryEditor(st, d, e) {
 function viewOutline(st, d) {
   const o = d.outline;
   const nums = outlineNumbers(o);
-  const sel = o.find((b) => b.id === st.sel.outline) || null;
+  const sel = o.find((b) => b.id === st.sel.outline) || o.find((b) => b.level === 2) || o[0] || null;
+  if (sel) st.sel.outline = sel.id;
+  const open = (b) => openScene(st, b.id);
+  const block = (level, title = '') => ({ id: newId(), level, title, summary: '', status: 'idea', entries: [], assets: [], graphs: [], script: [] });
   const add = (level) => {
-    const b = { id: newId(), level, title: '', summary: '', status: 'idea', entries: [], assets: [], graph: '' };
+    const b = block(level);
     const i = sel ? o.indexOf(sel) : -1;
     // After the selected block and what's nested in it, if the new one isn't nested under it.
     const at = i < 0 ? o.length : level <= sel.level ? blockEnd(o, i) : i + 1;
     o.splice(at, 0, b);
-    st.sel.outline = b.id;
     storyChanged();
-    renderMain();
+    open(b);
     setTimeout(() => { const n = $('#story-block-title'); if (n) n.focus(); });
   };
   const scenes = o.filter((b) => b.level === 2);
+  const written = scenes.some(hasScript);
   const counts = Object.keys(SCENE_STATUS).map((k) => [k, scenes.filter((b) => b.status === k).length]);
 
   // Drag a row (with what's nested under it) to move it.
@@ -522,13 +557,12 @@ function viewOutline(st, d) {
     renderMain();
   };
   const rows = o.map((b, i) => {
-    const loc = b.entries.map((id) => entryById(d, id)).filter((e) => e && e.type === 'location');
-    const cast = b.entries.map((id) => entryById(d, id)).filter((e) => e && e.type !== 'location');
-    return h('div', { class: `story-row lvl-${b.level}` + (sel === b ? ' active' : ''), draggable: 'true', tabindex: '0', 'data-bid': b.id,
-      onclick: () => { st.sel.outline = b.id; renderMain(); },
+    const meta = sceneMeta(d, b);
+    return h('div', { class: `story-row lvl-${b.level}` + (sel === b && !st.scriptRead ? ' active' : ''), draggable: 'true', tabindex: '0', 'data-bid': b.id,
+      onclick: () => open(b),
       onkeydown: (e) => {
         if (e.target !== e.currentTarget) return;
-        if (e.key === 'Enter') { st.sel.outline = b.id; renderMain(); }
+        if (e.key === 'Enter') open(b);
         if (e.altKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) { e.preventDefault(); shift(b, e.key === 'ArrowUp' ? -1 : 1); }
       },
       ondragstart: (e) => { dragFrom = i; e.dataTransfer.effectAllowed = 'move'; },
@@ -539,10 +573,8 @@ function viewOutline(st, d) {
       h('div', { class: 'story-row-main' },
         h('div', { class: 'story-row-line' },
           h('span', { class: 'story-row-title ellipsis' }, blockTitle(b)),
-          b.graph && d.graphs.some((g) => g.id === b.graph) ? h('span', { class: 'pill', title: 'This scene has a dialogue or quest' }, 'Dialogue') : null,
-          b.level === 2 && hasScript(b) ? h('span', { class: 'pill', title: 'This scene has a script' }, 'Script') : null,
           b.level === 2 ? h('span', { class: `pill status-${b.status}` }, SCENE_STATUS[b.status]) : null),
-        loc.length || cast.length ? h('div', { class: 'muted story-row-meta ellipsis' }, [...loc.map(entryName), ...cast.slice(0, 4).map(entryName)].join(', ') + (cast.length > 4 ? ` +${cast.length - 4}` : '')) : null));
+        h('div', { class: 'muted story-row-meta ellipsis', hidden: !meta }, meta)));
   });
   // Up/down: past the neighbouring block at the same level.
   function shift(b, dir) {
@@ -565,27 +597,25 @@ function viewOutline(st, d) {
       h('button', { class: 'btn small primary', style: 'flex:none', onclick: () => add(2) }, '+ Scene')),
     scenes.length ? h('div', { class: 'story-progress', title: counts.map(([k, n]) => `${SCENE_STATUS[k]}: ${n}`).join(', ') },
       counts.map(([k, n]) => (n ? h('span', { class: `seg-${k}`, style: `flex:${n}` }) : null))) : null,
-    scenes.length ? h('div', { class: 'muted', style: 'font-size:12px' }, counts.map(([k, n]) => `${n} ${SCENE_STATUS[k].toLowerCase()}`).join(' · ')) : null);
+    scenes.length ? h('div', { class: 'muted', style: 'font-size:12px' }, counts.filter(([, n]) => n).map(([k, n]) => `${n} ${SCENE_STATUS[k].toLowerCase()}`).join(' · '), ' · ', h('span', { id: 'script-written' }, scriptProgress(d)),
+      h('div', { 'data-written': '', hidden: !written, style: 'margin-top:4px' }, h('button', { class: 'linklike', 'aria-pressed': String(!!st.scriptRead), title: 'The whole script in play order', onclick: () => { st.scriptRead = !st.scriptRead; renderMain(); } }, st.scriptRead ? 'Back to the scene' : 'Read the whole script'))) : null);
 
   const list = [head, h('div', { class: 'story-items story-rows' }, rows.length ? rows : h('div', { class: 'muted story-list-empty' }, 'No acts or scenes yet.'),
     rows.length ? h('div', { class: 'muted story-hint' }, 'Drag a row to move it, with everything inside it. Alt+↑/↓ also moves the focused row.') : null)];
 
   if (!o.length) {
     return storyEmpty('Outline your story',
-      'Lay it out in the order the player experiences it: acts, chapters and scenes. Mark each scene as an idea, a draft or done, and note who\'s in it, where it happens and what assets it needs.',
+      'Lay it out in the order the player experiences it: acts, chapters and scenes. Each scene has notes, for what happens, who\'s in it and what it needs, and a script, for what is said and done.',
       ['Start with three acts', () => {
-        o.push(
-          { id: newId(), level: 0, title: 'Setup', summary: '', status: 'idea', entries: [], assets: [], graph: '' },
-          { id: newId(), level: 2, title: 'Opening scene', summary: '', status: 'idea', entries: [], assets: [], graph: '' },
-          { id: newId(), level: 0, title: 'Confrontation', summary: '', status: 'idea', entries: [], assets: [], graph: '' },
-          { id: newId(), level: 0, title: 'Resolution', summary: '', status: 'idea', entries: [], assets: [], graph: '' });
-        st.sel.outline = o[1].id;
+        o.push(block(0, 'Setup'), block(2, 'Opening scene'), block(0, 'Confrontation'), block(0, 'Resolution'));
         storyChanged();
-        renderMain();
+        open(o[1]);
       }],
-      ['add a single scene', () => add(2)]);
+      ['add a single scene', () => { st.sceneTab = 'notes'; add(2); }],
+      ['start writing a script', () => { st.sceneTab = 'script'; add(2); }]);
   }
-  if (!sel) return storyPanes(list, h('div', { class: 'empty' }, 'Choose an act, chapter or scene.'));
+  if (st.scriptRead && written) return storyPanes(list, scriptReader(d, nums, (b) => openScene(st, b.id, 'script')));
+  st.scriptRead = false;
   return storyPanes(list, blockEditor(st, d, sel, nums[o.indexOf(sel)], shift));
 }
 
@@ -595,8 +625,8 @@ function blockEditor(st, d, b, num, shift) {
     const el = $(`.story-row[data-bid="${CSS.escape(b.id)}"] .story-row-title`);
     if (el) el.textContent = blockTitle(b);
   };
-  const graph = d.graphs.find((g) => g.id === b.graph);
-  const linked = linkedGraph(d, b);
+  const scene = b.level === 2;
+  const script = scene && st.sceneTab === 'script';
   const events = d.timeline.filter((x) => x.scene === b.id);
   const achs = achievementsFor(b.id);
   return h('div', { class: 'story-form' },
@@ -619,32 +649,69 @@ function blockEditor(st, d, b, num, shift) {
         renderMain();
       } }, 'Delete')),
     storyInput(b, 'title', { id: 'story-block-title', class: 'story-title-input', placeholder: `${LEVELS[b.level]} title`, 'aria-label': 'Title' }, relabel),
-    b.level === 2 ? h('div', { class: 'seg story-status-seg', role: 'radiogroup', 'aria-label': 'Status' }, Object.entries(SCENE_STATUS).map(([k, label]) =>
-      h('button', { class: 'btn small' + (b.status === k ? ' current' : ''), role: 'radio', 'aria-checked': String(b.status === k), onclick: () => { b.status = k; storyChanged(); renderMain(); } }, label)),
-      h('button', { class: 'btn small', style: 'margin-left:12px', onclick: () => { st.sub = 'script'; st.scriptRead = false; renderMain(); } }, hasScript(b) ? 'Open script' : 'Write script')) : null,
-    h('label', { class: 'field' }, h('span', null, b.level === 2 ? 'What happens' : 'Summary'),
+    scene ? h('div', { class: 'scene-bar' },
+      h('div', { class: 'tabs', role: 'tablist', 'aria-label': 'Scene' }, [['notes', 'Notes'], ['script', 'Script']].map(([k, label]) =>
+        h('button', { class: 'tab' + (script === (k === 'script') ? ' active' : ''), role: 'tab', 'aria-selected': String(script === (k === 'script')), 'data-scene-tab': k, onclick: () => { st.sceneTab = k; renderMain(); const t = $(`[data-scene-tab="${k}"]`); if (t) t.focus(); } }, label))),
+      h('div', { class: 'seg', role: 'radiogroup', 'aria-label': 'Status' }, Object.entries(SCENE_STATUS).map(([k, label]) =>
+        h('button', { class: 'btn small' + (b.status === k ? ' current' : ''), role: 'radio', 'aria-checked': String(b.status === k), onclick: () => { b.status = k; storyChanged(); renderMain(); } }, label)))) : null,
+    script ? scriptScene(st, d, b) : [h('label', { class: 'field' }, h('span', null, b.level === 2 ? 'What happens' : 'Summary'),
       storyInput(b, 'summary', { multiline: true, class: 'story-body', spellcheck: 'true', placeholder: b.level === 2 ? 'What the player sees and does, what changes by the end of the scene…' : 'What this part of the story is about.' })),
     h('div', { class: 'story-cols' },
       h('div', { class: 'field' }, h('span', { class: 'story-label' }, 'Who and where'), entryLinks(b.entries, (v) => { b.entries = v; storyChanged(); renderMain(); }, { title: `Characters, locations and more in ${blockTitle(b)}` })),
       h('div', { class: 'field' }, h('span', { class: 'story-label' }, 'Assets needed'), assetLinks(b.assets, (v) => { b.assets = v; storyChanged(); renderMain(); })),
-      h('div', { class: 'field' }, h('span', { class: 'story-label' }, 'Dialogue or quest'),
-        h('div', { class: 'row', style: 'gap:6px' },
-          h('select', { 'aria-label': 'Dialogue or quest', value: b.graph && graph ? b.graph : '', onchange: async (e) => {
-            if (e.target.value === '__new') {
-              const g = newGraph(d, 'dialogue', blockTitle(b));
-              b.graph = g.id;
-              st.sub = 'dialogue';
-              st.sel.graph = g.id;
-            } else b.graph = e.target.value;
-            storyChanged();
-            renderMain();
-          } }, h('option', { value: '' }, 'None'), d.graphs.map((g) => h('option', { value: g.id }, `${g.name || 'Untitled'} (${g.kind})`)), h('option', { value: '__new' }, 'New dialogue…')),
-          graph ? h('button', { class: 'btn small', style: 'flex:none', onclick: () => { st.sub = 'dialogue'; st.sel.graph = graph.id; renderMain(); } }, 'Open') : null),
-        linked && linked !== graph ? h('button', { class: 'linklike', style: 'margin-top:6px', onclick: () => { st.sub = 'dialogue'; st.sel.graph = linked.id; renderMain(); } }, `Open the script's dialogue: ${linked.name || 'Untitled'}`) : null),
+      graphLinks(st, d, b),
       achs.length ? h('div', { class: 'field' }, h('span', { class: 'story-label' }, 'Achievements'),
         achs.map((x) => h('button', { class: 'linklike', style: 'display:block', onclick: () => openAchievement(x.id) }, achTitle(x)))) : null,
       events.length ? h('div', { class: 'field' }, h('span', { class: 'story-label' }, 'Reveals'),
-        events.map((x) => h('button', { class: 'linklike', style: 'display:block', onclick: () => { st.sub = 'timeline'; st.sel.timeline = x.id; renderMain(); } }, `${x.when ? x.when + ': ' : ''}${x.title || 'Untitled event'}`))) : null));
+        events.map((x) => h('button', { class: 'linklike', style: 'display:block', onclick: () => { st.sub = 'timeline'; st.sel.timeline = x.id; renderMain(); } }, `${x.when ? x.when + ': ' : ''}${x.title || 'Untitled event'}`))) : null)]);
+}
+
+// The one list of a scene's dialogues and quests: open, take out, or add one.
+function graphLinks(st, d, b) {
+  const has = sceneGraphs(d, b);
+  const others = d.graphs.filter((g) => !has.includes(g));
+  const drop = async (g) => {
+    if (g.scene === b.id) {
+      if (!(await confirmBox('Take out of this scene', `"${g.name || 'Untitled'}" follows this scene's script. It keeps all its boxes, but later changes to the script won't reach it.`, 'Take out'))) return;
+      unlinkGraph(g);
+    }
+    b.graphs = b.graphs.filter((id) => id !== g.id);
+    storyChanged();
+    renderMain();
+  };
+  const add = (v) => {
+    if (v === 'script') {
+      const g = buildDialogue(d, b);
+      if (g) openGraph(st, g);
+      return;
+    }
+    const isNew = v === 'dialogue' || v === 'quest';
+    const g = isNew ? newGraph(d, v, blockTitle(b)) : d.graphs.find((x) => 'id:' + x.id === v);
+    if (!g) return;
+    b.graphs = [...(b.graphs || []), g.id];
+    storyChanged();
+    if (isNew) openGraph(st, g); else renderMain();
+  };
+  const canBuild = !linkedGraph(d, b) && hasScript(b) && spokenLines(d, b).length;
+  return h('div', { class: 'field' }, h('span', { class: 'story-label' }, 'Dialogue and quests'),
+    has.map((g) => h('div', { class: 'scene-graph' },
+      h('button', { class: 'linklike', title: 'Open', onclick: () => openGraph(st, g) }, graphLabel(g)),
+      g.scene === b.id ? h('span', { class: 'muted' }, 'follows the script') : null,
+      h('button', { class: 'btn icon small', title: 'Take out of this scene', 'aria-label': `Take ${graphLabel(g)} out of this scene`, onclick: () => drop(g) }, '×'))),
+    h('select', { class: 'small', 'aria-label': 'Add a dialogue or quest', value: '', onchange: (e) => { const v = e.target.value; e.target.value = ''; if (v) add(v); } },
+      h('option', { value: '' }, 'Add…'),
+      canBuild ? h('option', { value: 'script' }, 'Dialogue from this scene\'s script') : null,
+      h('option', { value: 'dialogue' }, 'New dialogue'),
+      h('option', { value: 'quest' }, 'New quest'),
+      others.length ? h('optgroup', { label: 'Already made' }, others.map((g) => h('option', { value: 'id:' + g.id }, graphLabel(g)))) : null));
+}
+// A dialogue from the scene's spoken lines, that follows its script.
+function buildDialogue(d, b) {
+  const n = spokenLines(d, b).length;
+  if (n > LINKED_MAX) { toast(`This scene has ${n.toLocaleString()} spoken lines, and a dialogue holds ${LINKED_MAX.toLocaleString()}. Split the scene first.`, true); return null; }
+  const g = buildLinkedGraph(d, b, blockTitle(b), newId);
+  storyChanged();
+  return g;
 }
 
 // --------------------------------------------------------------- timeline
@@ -763,11 +830,8 @@ function openScriptLine(st, d, g, n) {
   const b = d.outline.find((x) => x.id === g.scene);
   if (!b) return;
   const line = n && spokenLines(d, b)[g.nodes.filter((x) => x.src).indexOf(n)];
-  st.sub = 'script';
-  st.sel.outline = b.id;
-  st.scriptRead = false;
   if (line) { const p = { i: line.i, o: b.script[line.i].text.length }; st.scriptAt = { id: b.id, sel: { a: p, b: p }, focused: true }; }
-  renderMain();
+  openScene(st, b.id, 'script');
 }
 
 function graphProblems(g) {
@@ -1013,7 +1077,7 @@ function graphEditor(st, d, g) {
     h('button', { class: 'btn small danger', style: 'flex:none', onclick: async () => {
       if (!(await confirmBox(`Delete ${g.kind}`, `Delete "${g.name || 'Untitled'}" and all its boxes and arrows?`, 'Delete'))) return;
       d.graphs = d.graphs.filter((x) => x !== g);
-      for (const b of d.outline) if (b.graph === g.id) b.graph = '';
+      for (const b of d.outline) b.graphs = (b.graphs || []).filter((id) => id !== g.id);
       st.sel.graph = null;
       storyChanged();
       renderMain();
@@ -1027,8 +1091,12 @@ function graphEditor(st, d, g) {
   const problemBar = notes.length ? h('div', { class: 'graph-problems', role: 'status' }, 'Check: ', notes.join('; '), '. Boxes with a problem have an orange edge.') : null;
 
   const si = g.scene ? d.outline.findIndex((b) => b.id === g.scene) : -1;
+  const nums = outlineNumbers(d.outline);
+  const inScenes = d.outline.filter((b) => b.id !== g.scene && (b.graphs || []).includes(g.id));
+  const usedBar = inScenes.length ? h('div', { class: 'graph-link' }, h('span', null, si < 0 ? 'In ' : 'Also in ', inScenes.map((b, i) => [i ? ', ' : null,
+    h('button', { class: 'linklike', onclick: () => openScene(st, b.id, 'notes') }, `${outlineLabel(b, nums[d.outline.indexOf(b)])}: ${blockTitle(b)}`)]))) : null;
   const linkBar = si < 0 ? null : h('div', { class: 'graph-link' },
-    h('span', { class: 'ellipsis' }, 'Follows the script of ', h('strong', null, `${outlineLabel(d.outline[si], outlineNumbers(d.outline)[si])}: ${blockTitle(d.outline[si])}`)),
+    h('span', { class: 'ellipsis' }, 'Follows the script of ', h('strong', null, `${outlineLabel(d.outline[si], nums[si])}: ${blockTitle(d.outline[si])}`)),
     h('button', { class: 'btn small', onclick: () => openScriptLine(st, d, g) }, 'Open script'),
     h('button', { class: 'btn small', title: 'Make this a normal dialogue that no longer follows the script', onclick: async () => {
       if (!(await confirmBox('Unlink from the script', 'This dialogue keeps all its boxes, and you can then edit every line here. Later changes to the script won\'t reach it.', 'Unlink'))) return;
@@ -1045,7 +1113,7 @@ function graphEditor(st, d, g) {
     drawEdges();
     keepScroll(scroller, 'graph:' + g.id);
   });
-  return h('div', { class: 'graph-main' }, toolbar, linkBar, problemBar, h('div', { class: 'graph-body' }, wrap, inspector));
+  return h('div', { class: 'graph-main' }, toolbar, linkBar, usedBar, problemBar, h('div', { class: 'graph-body' }, wrap, inspector));
 }
 
 function graphInspector(st, d, g, removeSelected) {

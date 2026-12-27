@@ -727,6 +727,32 @@ function render() {
   renderDetail();
 }
 
+// Sidebar icons: lines on a 16 px grid, in the text's colour.
+const NAV_ICONS = {
+  overview: 'M2.5 2.5h4v4h-4zM9.5 2.5h4v4h-4zM2.5 9.5h4v4h-4zM9.5 9.5h4v4h-4z',
+  mywork: 'M5.5 3.5h-2v10h9v-10h-2M5.5 2.5h5V5h-5zM5.6 9.3l1.8 1.8 3-3.4',
+  activity: 'M8 2.25a5.75 5.75 0 1 0 0 11.5 5.75 5.75 0 0 0 0-11.5zM8 4.9v3.3l2.2 1.3',
+  design: 'M3.5 2h6l3 3v9h-9zM9.5 2v3h3M5.7 8h4.6M5.7 10.8h4.6',
+  story: 'M8 4C6.5 3 4.5 2.8 2 3v9.5c2.5-.2 4.5 0 6 1 1.5-1 3.5-1.2 6-1V3c-2.5-.2-4.5 0-6 1zM8 4v9.5',
+  achievements: 'M5 2.5h6V7a3 3 0 0 1-6 0zM5 3.8H2.5c0 2.2 1 3.4 2.7 3.6M11 3.8h2.5c0 2.2-1 3.4-2.7 3.6M8 10v3.5M5.5 13.5h5',
+  assets: 'M2.5 3h11v10h-11zM2.5 11l3.2-3.2 2.4 2.4L10 8.3l3.5 3.4M10.4 5.8h.01',
+  tools: 'M13.3 4.6l-2.1 2.1-1.9-1.9 2.1-2.1a3.6 3.6 0 0 0-4.6 4.6l-4.2 4.2a1.35 1.35 0 0 0 1.9 1.9l4.2-4.2a3.6 3.6 0 0 0 4.6-4.6z',
+  credits: 'M8 2.25a5.75 5.75 0 1 0 0 11.5 5.75 5.75 0 0 0 0-11.5zM9.9 6.6a2.4 2.4 0 1 0 0 2.8',
+  builds: 'M1.5 8.5h3l2-5 3 9 2-4h3',
+  installed: 'M2 3h12v8H2zM5.5 13.5h5M8 11v2.5',
+};
+function navIcon(k) {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('viewBox', '0 0 16 16');
+  svg.setAttribute('class', 'nav-icon');
+  svg.setAttribute('aria-hidden', 'true');
+  const p = document.createElementNS(ns, 'path');
+  p.setAttribute('d', NAV_ICONS[k]);
+  svg.append(p);
+  return svg;
+}
+
 // The project switcher, then the open project's pages, then this PC.
 function renderSidebar() {
   const sb = $('#sidebar');
@@ -734,7 +760,7 @@ function renderSidebar() {
   const proj = state.projects.find((p) => p.id === state.pid);
   const pages = proj && proj.available;
   const item = (k, label) => h('button', { class: 'nav-item' + (state.page === 'project' && state.view === k ? ' active' : ''), 'data-nav': k,
-    'aria-current': state.page === 'project' && state.view === k ? 'page' : null, onclick: () => switchView(k) }, h('span', { class: 'ellipsis' }, label), h('span', { class: 'nav-badge' }));
+    'aria-current': state.page === 'project' && state.view === k ? 'page' : null, onclick: () => switchView(k) }, navIcon(k), h('span', { class: 'ellipsis' }, label), h('span', { class: 'nav-badge' }));
   sb.replaceChildren(
     h('div', { class: 'side-switch' }, state.projects.length
       ? h('button', { class: 'switcher', 'data-nav': 'switcher', 'aria-haspopup': 'menu', 'aria-expanded': 'false', title: proj ? proj.root : 'Choose a project', onclick: (e) => projectMenu(e.currentTarget) },
@@ -744,12 +770,11 @@ function renderSidebar() {
           proj && proj.engine ? h('span', { class: 'muted ellipsis' }, proj.engine) : null),
         h('span', { class: 'chevron', 'aria-hidden': 'true' }))
       : h('button', { class: 'btn', style: 'width:100%', onclick: () => addProjectDialog() }, 'Add a project')),
-    h('nav', { class: 'side-list', 'aria-label': 'Project pages' }, pages ? VIEW_GROUPS.map(([title, group]) => h('div', { class: 'side-section' },
-      title ? h('div', { class: 'side-title' }, title) : null,
+    h('nav', { class: 'side-list', 'aria-label': 'Project pages' }, pages ? VIEW_GROUPS.map(([title, group]) => h('div', { class: 'side-section', role: 'group', 'aria-label': title },
       group.filter(([k]) => k !== 'builds' || isUnrealProject()).map(([k, label]) => item(k, label)))) : null),
     h('div', { class: 'side-section side-pc' },
       h('button', { class: 'nav-item' + (state.page === 'installed' ? ' active' : ''), 'data-nav': 'installed', 'aria-current': state.page === 'installed' ? 'page' : null, title: 'Engines and tools installed on this PC', onclick: () => { state.page = 'installed'; render(); } },
-        h('span', { class: 'ellipsis' }, 'Installed engines & tools'),
+        navIcon('installed'), h('span', { class: 'ellipsis' }, 'Installed engines & tools'),
         h('span', { class: 'sub' }, state.installedScanning ? '…' : state.installed ? state.installed.items.length : ''))),
     h('div', { class: 'side-foot' },
       h('img', { class: 'logo', src: '../assets/logo.svg', alt: '' }),
@@ -1413,11 +1438,11 @@ async function manualToolDialog(existing) {
 
 // Tabs in groups by job: where things stand, planning the game, making it,
 // shipping it. Project settings is a button in the header.
+// The sidebar splits the groups with a line; their names are for screen readers.
 const VIEW_GROUPS = [
-  ['', [['overview', 'Overview'], ['mywork', 'My work']]],
+  ['Project', [['overview', 'Overview'], ['mywork', 'My work'], ['activity', 'Activity']]],
   ['Plan', [['design', 'Design Doc'], ['story', 'Story'], ['achievements', 'Achievements']]],
-  ['Build', [['assets', 'Assets'], ['tools', 'Tools'], ['builds', 'Build Watch']]],
-  ['Release', [['credits', 'Credits & Licenses'], ['activity', 'Activity']]],
+  ['Build', [['assets', 'Assets'], ['tools', 'Tools'], ['credits', 'Credits & Licenses'], ['builds', 'Build Watch']]],
 ];
 const VIEWS = [...VIEW_GROUPS.flatMap(([, group]) => group), ['settings', 'Project settings']];
 function switchView(k) {
