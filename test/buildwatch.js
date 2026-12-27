@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { decode, BuildWatch, testKey, label, findWork, usual, logTimes, buildProgress, parseResults, queueRows, verdict, checkLine, readChecks, reasons, excerpt } = require('../src/buildwatch');
+const { decode, BuildWatch, testKey, label, findWork, usual, logTimes, buildProgress, parseResults, queueRows, buildError, sayError, readBuild, buildReasons, buildExcerpt, verdict, checkLine, readChecks, reasons, excerpt } = require('../src/buildwatch');
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'vgb-bw-'));
 const root = path.join(tmp, 'My Game');
@@ -90,6 +90,58 @@ assert.deepEqual(parseResults('== a exit 0 | pass 1 fail 1 | x\nATest: FAIL  the
 assert.match(reasons({ code: 0, pass: 1, fail: 1, said: ['the door'] }, null).join(' | '), /^the door \| Its log is gone/);
 assert.equal(findWork([{ ...game, cmd: `${game.cmd} "-abslog=C:\\my logs\\x.log"` }], root).log, 'C:\\my logs\\x.log');
 assert.equal(findWork([{ ...game, cmd: `${game.cmd} -abslog=C:/logs/x.log -unattended` }], root).log, 'C:/logs/x.log');
+
+// Why a build failed
+{
+  const say = (l) => { const e = buildError(l); return e && sayError(e).text; };
+  assert.equal(say("E:\\G\\Source\\A.cpp(314,9): error C2039: 'Collect': is not a member of 'UWorld'\r"), "A.cpp, line 314: 'Collect' is not a member of 'UWorld'");
+  assert.equal(say("E:\\G (x86)\\A.cpp(4): error C2065: 'Woman': undeclared identifier"), "A.cpp, line 4: 'Woman' isn't declared");
+  assert.equal(say("E:\\G\\A.cpp(6,1): fatal error C1083: Cannot open include file: 'X.h': No such file or directory"), "A.cpp, line 6: Cannot open include file: 'X.h': No such file or directory");
+  assert.equal(say("E:\\G\\Hero.h(20): Error: Unable to find 'class', 'delegate', 'enum', or 'struct' with name 'FThing'"), "Hero.h, line 20: Unable to find 'class', 'delegate', 'enum', or 'struct' with name 'FThing'", 'the header tool');
+  assert.equal(say("E:\\G\\G.Build.cs(9,3): error CS0103: The name 'Foo' does not exist in the current context [E:\\G\\Intermediate\\GModuleRules.csproj]"), "G.Build.cs, line 9: The name 'Foo' does not exist in the current context");
+  assert.equal(say('Hero.cpp.obj : error LNK2019: unresolved external symbol "public: void __cdecl AHero::Jump(int)" (?Jump@AHero@@QEAAXH@Z) referenced in function "public: virtual void __cdecl AHero::Tick(float)" (?Tick@AHero@@UEAAXM@Z)'), 'Hero.cpp: unresolved external symbol "void AHero::Jump(int)" referenced in function "void AHero::Tick(float)"');
+  assert.equal(say("LINK : fatal error LNK1104: cannot open file 'UnrealEditor-G.dll'"), "cannot open file 'UnrealEditor-G.dll'");
+  assert.equal(say("C:\\G\\A.cpp:12:5: error: use of undeclared identifier 'x'"), "A.cpp, line 12: use of undeclared identifier 'x'");
+  assert.match(sayError(buildError('Unable to build while Live Coding is active. Exit the editor and game, or press Ctrl+Alt+F11')).hint, /Close the editor/);
+  for (const l of ['[8/16] Compile [x64] Error.cpp', "E:\\G\\A.cpp(1,2): warning C4996: 'X': old, see error C1234 docs", 'Total execution time: 1 seconds', '  0 error(s)', 'WriteFileIfChanged() wrote 0 changed files', 'Log file: C:\\x\\Log.txt', '   at UnrealBuildTool.X(Int32 a)']) assert.equal(buildError(l), null, l);
+
+  const cmd = (r, more = '') => `Log started at 12/27/2026 20:01:19 (2026-12-27T20:01:19Z)\r\nCommand line: "E:\\UE\\UnrealBuildTool.dll" GEditor Win64 Development -Project="${r}\\MyGame.uproject"${more}\r\n`;
+  const long = '\t\t' + 'a'.repeat(100) + 'BAD' + 'b'.repeat(200);
+  const failed = cmd(root) + ['[1/9] Compile [x64] A.cpp', 'E:\\G\\Intermediate\\Inc\\A.gen.cpp(1,1): error C2511: made up', "E:\\G\\H.h(3,1): error C4430: missing type specifier", "E:\\G\\A.cpp(7,103): error C4459: declaration of 'Goal' hides global declaration", long, '\t\t' + ' '.repeat(100) + '^', 'E:\\G\\Other.h(2,2): note: see declaration', '[2/9] Compile [x64] B.cpp', "E:\\G\\H.h(3,1): error C4430: missing type specifier", "E:\\G\\B.cpp(9,1): error C4459: declaration of 'Post' hides global declaration", '', 'Timeline:', '', 'Result: Failed (OtherCompilationError)', 'Total execution time: 749.60 seconds'].join('\r\n');
+  const b = readBuild(failed);
+  assert.deepEqual([b.ok, b.errors.length, b.files, b.seconds], [false, 4, 4, 749.6], 'the same error from a header counts once');
+  assert.deepEqual(b.errors.map((e) => e.file.split('\\').pop()), ['H.h', 'A.cpp', 'B.cpp', 'A.gen.cpp'], 'errors in made-up files come last');
+  assert.deepEqual(buildReasons(b).map((w) => !!w.hint), [true, true, false, false], 'each tip once');
+  const x = buildExcerpt(failed, b).map((l) => l.text);
+  const i = x.findIndex((l) => l.includes('BAD'));
+  assert.ok(x[i].length < 160 && x[i + 1].indexOf('^') === x[i].indexOf('BAD'), 'long code is cut around the mark, which still points at it');
+  assert.match(x[i + 2], /note: see declaration/);
+  assert.match(buildExcerpt(failed, b, 'e:/g')[0].text, /^H\.h\(3,1\): error/, 'paths inside the project are shortened');
+  assert.deepEqual(buildReasons(readBuild('Result: Succeeded')), []);
+  assert.match(buildReasons(readBuild('[1/9] Compile A.cpp'))[0].text, /stopped before it finished/);
+  assert.match(buildReasons(readBuild('Result: Failed (ConflictingInstance)'))[0].text, /already running/);
+  assert.match(buildReasons(readBuild('Result: Failed (Odd)'))[0].text, /"Odd"/);
+  assert.match(buildReasons(readBuild('BuildException: GEditor modifies the values\nResult: Failed (OtherCompilationError)'))[0].text, /^GEditor modifies/);
+
+  // The newest build of this project, whichever log it is in by now.
+  const dir = path.join(tmp, 'ubt');
+  const put = (name, text, ago) => { const f = path.join(dir, name); w(f, text); const at = Date.now() / 1000 - ago; fs.utimesSync(f, at, at); };
+  const bb = new BuildWatch({ buildLog: path.join(dir, 'Log.txt') });
+  assert.equal(bb.failedBuild(root), null, 'no logs yet');
+  put('Log.txt', cmd(path.join(tmp, 'Another')) + 'Result: Succeeded', 60);
+  put('Log-backup-2026.12.27-20.00.00.txt', cmd(root, ' -Mode=QueryTargets') + 'Result: Succeeded', 100);
+  put('Log-backup-2026.12.27-19.00.00.txt', failed, 200);
+  put('Log-backup-2026.12.27-18.00.00.txt', cmd(root) + 'Result: Succeeded', 300);
+  const fb = bb.failedBuild(root);
+  assert.deepEqual([fb.errors, fb.files, fb.stopped], [4, 4, false]);
+  assert.ok(bb.details(root, ':build').file.includes('19.00') && bb.details(root, ':build').lines.some((l) => l.bad));
+  put('Log.txt', cmd(root) + '[1/9] Compile [x64] A.cpp', 1);
+  assert.equal(bb.failedBuild(root), null, 'one that may still be running is no failure');
+  put('Log.txt', cmd(root) + '[1/9] Compile [x64] A.cpp', 90);
+  assert.equal(bb.failedBuild(root).stopped, true);
+  put('Log.txt', cmd(root) + 'Result: Succeeded', 30);
+  assert.equal(bb.failedBuild(root), null, 'gone once a build works');
+}
 
 // The whole view, and a time kept when a test ends
 (async () => {

@@ -59,14 +59,15 @@ function bwRow(r) {
   return h('li', { class: `bw-row ${r.state}`, 'data-test': r.id }, h('span', { class: 'bw-mark', title: word, 'aria-label': word }, mark), h('span', { class: 'bw-start', title: 'Time started' }, r.start ? bwClock(r.start) : ''), h('span', { class: 'bw-name' }, r.title), h('span', { class: 'bw-time' }, time), bwWhy(r.id, r.title, r.why));
 }
 
-/** Why a test failed, and on request the log lines around it. id '': the last finished test. */
+/** Why a test or build failed, and on request the log lines about it. id '': the last finished test; ':build': the last build.
+ *  why: words, or { text, hint }. */
 function bwWhy(id, title, why) {
   if (!why || !why.length) return null;
   const b = state.bw;
   const open = b.open === id;
   const d = open ? b.details : null;
   const find = () => document.querySelector(`[data-why="${CSS.escape(id)}"]`);
-  const redraw = (focus) => { b.drawn = b.drawnLast = null; bwDraw(); if (focus && find()) find().focus(); };
+  const redraw = (focus) => { b.drawn = b.drawnLast = b.drawnFailed = null; bwDraw(); if (focus && find()) find().focus(); };
   const toggle = async () => {
     b.open = open ? null : id;
     b.details = null;
@@ -77,15 +78,19 @@ function bwWhy(id, title, why) {
     b.details = got || { file: '', lines: [] };
     redraw(document.activeElement === find());
   };
+  const build = id === ':build';
+  const say = (w) => (typeof w === 'string' ? { text: w, hint: '' } : w);
+  const few = build ? 3 : 1; // shown without opening the details
+  const more = why.length - few;
   const copy = () => {
-    const text = [`${title}: failed`, ...why.map((w) => `- ${w}`), ...(d.lines.length ? ['', ...d.lines.map((l) => (l.bad ? '> ' : '  ') + l.text)] : []), ...(d.file ? ['', d.file] : [])].join('\n');
+    const text = [`${title}: failed`, ...why.map((w) => `- ${say(w).text}`), ...(d.lines.length ? ['', ...d.lines.map((l) => (l.bad ? '> ' : '  ') + l.text)] : []), ...(d.file ? ['', d.file] : [])].join('\n');
     guard(() => api.copy(text)).then(() => toast('Copied'));
   };
   return h('div', { class: 'bw-why' },
-    h('ul', null, (open ? why : why.slice(0, 1)).map((w) => h('li', null, w))),
-    h('button', { class: 'linklike', 'data-why': id, 'aria-expanded': String(open), onclick: toggle }, open ? 'Hide details' : why.length > 1 ? `Show details and ${why.length - 1} more` : 'Show details'),
+    h('ul', null, (open ? why : why.slice(0, few)).map(say).map((w) => h('li', null, w.text, w.hint ? h('div', { class: 'muted bw-hint' }, w.hint) : null))),
+    h('button', { class: 'linklike', 'data-why': id, 'aria-expanded': String(open), onclick: toggle }, open ? 'Hide details' : more > 0 ? `Show details and ${more} more` : 'Show details'),
     d ? h('div', { class: 'bw-log' },
-      d.lines.length ? [h('p', { class: 'muted' }, 'From the game\'s log, around where it went wrong:'), h('pre', null, d.lines.map((l) => h('span', { class: l.bad ? 'bad' : '' }, l.text + '\n')))] : h('p', { class: 'muted' }, 'There are no log lines to show.'),
+      d.lines.length ? [h('p', { class: 'muted' }, build ? 'From the build log:' : 'From the game\'s log, around where it went wrong:'), h('pre', null, d.lines.map((l) => h('span', { class: l.bad ? 'bad' : '' }, l.text + '\n')))] : h('p', { class: 'muted' }, 'There are no log lines to show.'),
       h('div', { class: 'actions' },
         d.file ? h('button', { class: 'btn small', onclick: () => guard(() => api.buildwatch.openLog(b.pid, id)) }, 'Open log') : null,
         d.file ? h('button', { class: 'btn small', onclick: () => guard(() => api.buildwatch.openLog(b.pid, id, true)) }, 'Show in folder') : null,
@@ -106,11 +111,13 @@ function bwDraw() {
       h('div', { class: 'bw-side' },
         h('section', { class: 'bw-now', id: 'bw-now' }, h('h2', { id: 'bw-title' }), h('p', { class: 'muted', id: 'bw-what' }),
           h('div', { class: 'bar bw-bar', id: 'bw-bar' }, h('div')), h('div', { class: 'bw-line' }, h('span', { class: 'muted', id: 'bw-clock' }), h('strong', { id: 'bw-left' }))),
+        h('section', { class: 'bw-failed', id: 'bw-failed' }),
         h('p', { class: 'muted', id: 'bw-last' }), h('div', { class: 'bw-last-why', id: 'bw-last-why' })),
       h('section', { class: 'bw-main', id: 'bw-run' }, h('h3', { id: 'bw-head' }),
         h('div', { class: 'bw-strip', id: 'bw-strip', role: 'img' }), h('div', { class: 'bw-key', id: 'bw-key' }),
         h('p', { class: 'bw-all', id: 'bw-all' }), h('ul', { class: 'bw-list', id: 'bw-list' })));
     b.drawn = '';
+    b.drawnFailed = null;
   }
   for (const k of ['title', 'what', 'clock', 'left', 'head', 'all', 'last']) { const el = $(`#bw-${k}`, box); if (el.textContent !== t[k]) el.textContent = t[k]; }
   $('#bw-bar', box).hidden = t.bar == null;
@@ -131,6 +138,18 @@ function bwDraw() {
       const row = box.querySelector(`.bw-row[data-test="${CSS.escape(r.id)}"]`);
       if (row) { row.scrollIntoView({ block: 'center', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' }); row.classList.remove('flash'); void row.offsetWidth; row.classList.add('flash'); }
     } })));
+  }
+  // The last build, if it failed: it stays until a build works.
+  const x = v.failed;
+  const failed = JSON.stringify(x || null);
+  if (b.drawnFailed !== failed) {
+    b.drawnFailed = failed;
+    const box2 = $('#bw-failed', box);
+    box2.hidden = !x;
+    box2.replaceChildren(...(x ? [
+      h('h3', null, x.stopped ? 'The last build was stopped' : 'The last build failed'),
+      h('p', { class: 'muted' }, [`${fmtWhen(x.ended)}${x.seconds ? `, after ${bwTime(x.seconds)}` : ''}`, x.errors ? `${plural(x.errors, 'error')}${x.files > 1 ? ` in ${x.files} files` : ''}` : ''].filter(Boolean).join(' · ')),
+      bwWhy(':build', 'Build', x.why)] : []));
   }
   // The last finished test's reasons, unless the list above already gives them.
   const f = v.finished;

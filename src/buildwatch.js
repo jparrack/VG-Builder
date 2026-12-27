@@ -11,6 +11,8 @@
 //                                  { title, results: <file with a line "== <id> exit 0 | pass 3 fail 0" per finished test>,
 //                                    logs: <folder with u_<id>/<id>.log>, items: [{ id, key, replaces?: <id of a run this one repeats> }] }
 //   Saved/BuildWatch/history.json  times kept by the stand-alone Build Watch window
+// A failed build is explained from UnrealBuildTool's own logs (%LOCALAPPDATA%/UnrealBuildTool), so it also
+// works for a build that ran while nobody was looking.
 // Written: Saved/BuildWatch/history-app.json, the times seen here.
 
 const fs = require('node:fs');
@@ -161,6 +163,111 @@ function verdict(r, c) {
 }
 const logArg = (cmd) => { const m = /"-abslog=([^"]+)"|-abslog=(?:"([^"]+)"|([^\s"]+))/i.exec(cmd); return m ? m[1] || m[2] || m[3] : ''; };
 
+// ---------------------------------------------------------------- why a build failed
+const baseName = (p) => p.trim().split(/[\\/]/).pop();
+/** What usually causes an error, by its code. */
+const HINTS = [
+  [/^(C2065|C3861|C2653)$/, 'Often a typo, or a missing #include.'],
+  [/^(C2143|C4430|C2146)$/, 'Often a missing semicolon, or a type that isn\'t known here. Look just above this line too.'],
+  [/^C445[6-9]$/, 'Another variable already has this name. Rename this one.'],
+  [/^C1083$/, 'The path may be wrong, or its module missing from Build.cs.'],
+  [/^(LNK2019|LNK2001)$/, 'It\'s declared but not written anywhere, or its module is missing from Build.cs.'],
+  [/^(LNK1104|LNK1168)$/, 'Is the editor or the game still open? Close it and build again.'],
+  [/^(C1060|C1076|C3859|LNK1102)$/, 'The PC ran out of memory. Close other programs and build again.'],
+];
+const LIVE_CODING = /Unable to build while Live Coding is active/i;
+/** One line of a build log as an error { file, line, col, code, text }, or null. */
+function buildError(line) {
+  const l = line.trimEnd();
+  let m = /^\s*(.+?)\((\d+)(?:[,-](\d+))?[^)]*\)\s*:\s*(?:fatal )?error(?: ([A-Z]+\d+))?\s*:\s*(.+)$/i.exec(l); // compiler, C# rules, header tool
+  if (m) return { file: m[1], line: +m[2], col: +(m[3] || 0), code: m[4] || '', text: m[5] };
+  m = /^\s*([A-Za-z]:[^:]+|[^:\s][^:]*):(\d+):(\d+): (?:fatal )?error: (.+)$/.exec(l); // clang
+  if (m) return { file: m[1], line: +m[2], col: +m[3], code: '', text: m[4] };
+  m = /^\s*(?:(.+?)\s*:\s*)?(?:fatal |command line )?error ([A-Z]{1,4}\d{3,5})\s*:\s*(.+)$/i.exec(l); // linker and others
+  if (m) return { file: m[1] && !/^(LINK|cl|c1xx|c1)$/i.test(m[1].trim()) ? m[1] : '', line: 0, col: 0, code: m[2], text: m[3] };
+  if (LIVE_CODING.test(l)) return { file: '', line: 0, col: 0, code: '', text: 'Live Coding is on in the editor, so nothing else can build', hint: 'Close the editor and the game, or press Ctrl+Alt+F11 in the editor to build there.' };
+  m = /^\s*(?:Unhandled exception: )?(?:\w+\.)*\w*Exception: (.+)$/.exec(l) || /^\s*ERROR: (.+)$/i.exec(l); // the build tool itself
+  return m ? { file: '', line: 0, col: 0, code: '', text: m[1] } : null;
+}
+/** The compiler's words, a little easier to read. */
+function sayError(e) {
+  const text = e.text
+    .replace(/ \[[^\]]+\.csproj[^\]]*\]$/, '')
+    .replace(/ \(\?[^)\s]*\)/g, '') // the linker's coded names
+    .replace(/\b(?:public|private|protected): |\b__cdecl |\b(?:virtual|static) (?=[\w: ]+\()/g, '')
+    .replace(/^('[^']+'): (?=[a-z])/, '$1 ')
+    .replace(/^('[^']+') undeclared identifier$/, '$1 isn\'t declared')
+    .trim();
+  const where = e.file ? `${baseName(e.file).replace(/\.obj$/i, '')}${e.line ? `, line ${e.line}` : ''}: ` : '';
+  const hint = e.hint || (HINTS.find(([rx]) => rx.test(e.code)) || [])[1] || '';
+  return { text: where + text, hint };
+}
+/** What UnrealBuildTool's log says: { ok, stopped, errors, files, seconds, progress }. ok is null until it has ended. */
+function readBuild(log) {
+  const lines = log.split(/\r?\n/);
+  const result = (/^Result: (.+)$/m.exec(log) || [])[1] || '';
+  const all = [];
+  const seen = new Set();
+  lines.forEach((l, i) => {
+    const e = buildError(l);
+    if (!e) return;
+    const id = `${norm(e.file)}|${e.line}|${e.code}|${e.text}`; // a header's error comes back in every file that includes it
+    if (seen.has(id)) return;
+    seen.add(id);
+    all.push({ ...e, at: i });
+  });
+  // Errors in made-up files and "2 unresolved externals" only follow from the others.
+  const follows = (e) => /[\\/]Intermediate[\\/]|\.gen\.cpp$/i.test(e.file) || e.code === 'LNK1120';
+  const errors = [...all.filter((e) => !follows(e)), ...all.filter(follows)];
+  return {
+    ok: result ? /^Succeeded/.test(result) : null, result, errors,
+    files: new Set(errors.map((e) => norm(e.file)).filter(Boolean)).size,
+    seconds: +(/Total execution time: ([\d.]+) seconds/.exec(log) || [])[1] || 0,
+    progress: buildProgress(log),
+  };
+}
+/** In words, why a build failed: [{ text, hint }]. */
+function buildReasons(b) {
+  if (b.ok) return [];
+  if (b.errors.length) {
+    const told = new Set(); // each tip once
+    return b.errors.slice(0, 50).map(sayError).map((w) => (w.hint && told.has(w.hint) ? { ...w, hint: '' } : (told.add(w.hint), w)));
+  }
+  if (b.ok === null) return [{ text: 'It was stopped before it finished', hint: '' }];
+  if (/ConflictingInstance/.test(b.result)) return [{ text: 'Another build was already running', hint: 'Wait for it to finish, then build again.' }];
+  return [{ text: `It ended with "${b.result.replace(/^Failed \((.+)\)$/, '$1')}", without saying which error`, hint: 'The log may say more.' }];
+}
+/** The errors as the log has them, each with the line of code it's about. Paths inside root are shortened. */
+function buildExcerpt(log, b, root = '') {
+  const inside = norm(root).replace(/\/+$/, '') + '/';
+  const short = (l) => (root && norm(l).startsWith(inside) ? l.slice(inside.length) : l);
+  const lines = log.split(/\r?\n/);
+  const out = [];
+  for (const e of b.errors.slice(0, 12)) {
+    if (out.length) out.push({ text: '', bad: false });
+    out.push({ text: short(lines[e.at].trim()).slice(0, 600), bad: true });
+    const more = [];
+    for (let i = e.at + 1; i < lines.length && more.length < 5; i++) {
+      if (!lines[i].trim() || /^\[\d+\/\d+\]|^Result:|^Trace |^Timeline|^\s+at \w+[.<]/.test(lines[i]) || /\): warning /.test(lines[i]) || buildError(lines[i])) break;
+      more.push(lines[i]);
+    }
+    // The code and its ^ mark: without the indent, and only the part around the mark when it's long.
+    const c = more.findIndex((l) => /^\s*\^[~\s]*$/.test(l));
+    if (c > 0) {
+      const spaces = (l) => l.replace(/\t/g, '    ');
+      const [code, mark] = [spaces(more[c - 1]), spaces(more[c])];
+      const from = Math.max(Math.min(code.search(/\S/), mark.indexOf('^')), mark.indexOf('^') - 70);
+      more[c - 1] = '    ' + (from > code.search(/\S/) ? '…' : ' ') + code.slice(from, from + 140) + (code.length > from + 140 ? '…' : '');
+      more[c] = '     ' + mark.slice(from);
+    }
+    out.push(...more.map((l) => ({ text: short(l).slice(0, 600), bad: false })));
+  }
+  if (out.length) return out;
+  const end = lines.findIndex((l) => /^(Timeline|Result):/.test(l));
+  return lines.slice(0, end < 0 ? lines.length : end).filter((l) => l.trim()).slice(-15).map((text) => ({ text: text.slice(0, 600), bad: false }));
+}
+const buildLogArg = (cmd) => { const m = /"-log=([^"]+)"|-log=(?:"([^"]+)"|([^\s"]+))/i.exec(cmd); return m ? m[1] || m[2] || m[3] : ''; };
+
 // ---------------------------------------------------------------- what is running
 const norm = (s) => String(s).replace(/\\/g, '/').toLowerCase();
 /** The one thing that is running for the project now. procs: [{ id, name, start (ms), cmd }] */
@@ -170,7 +277,7 @@ function findWork(procs, root, names = {}) {
   const work = (p, kind, key, title, what) => ({ id: p.id, start: p.start, kind, key, title, what, log: logArg(p.cmd) });
   // With a -Mode, UnrealBuildTool only answers a question, as it does whenever the engine starts: that is no build.
   const build = mine.find((p) => /UnrealBuildTool/i.test(p.cmd) && !/-Mode=/i.test(p.cmd));
-  if (build) return work(build, 'build', 'build', 'Building the game', 'Turning the latest code into the game');
+  if (build) return { ...work(build, 'build', 'build', 'Building the game', 'Turning the latest code into the game'), log: buildLogArg(build.cmd) };
   const engine = mine.filter((p) => /^UnrealEditor/i.test(p.name) && /\.uproject/i.test(p.cmd));
   for (const p of engine) {
     const key = testKey(p.cmd);
@@ -333,11 +440,10 @@ class BuildWatch {
     if (was && (!now || now.id !== was.id) && !this.procs.some((q) => q.id === was.id)) {
       const seconds = (p.lastSeen - was.start) / 1000;
       if (was.kind === 'build') {
-        const log = readPart(this.buildLog, { tail: 40000 });
-        const ok = /Result: Succeeded/.test(log);
-        const at = buildProgress(log);
-        if (ok && at) { this.addTime(root, 'build', seconds); this.addTime(root, 'buildstep', seconds / at.of); }
-        p.finished = { title: 'Build', ok, seconds };
+        const b = this.readBuildLog(was.log || this.buildLog, was.start - 2000);
+        const at = b && b.progress;
+        if (b && b.ok && at) { this.addTime(root, 'build', seconds); this.addTime(root, 'buildstep', seconds / at.of); }
+        p.finished = { title: 'Build', ok: b ? !!b.ok : null, seconds };
       } else if (was.kind !== 'open') {
         const row = this.queue(root, null).rows.find((r) => r.key === was.key && r.state !== 'wait');
         // Its own log knows best; a row in the list may be about an earlier run.
@@ -380,8 +486,47 @@ class BuildWatch {
       return (all.find((l) => l.at <= until) || { file: '' }).file;
     } catch { return ''; }
   }
+  /** A build log, read once; null when it isn't there or was last written before `since`. */
+  readBuildLog(file, since = 0) {
+    let st;
+    try { st = fs.statSync(file); } catch { return null; }
+    if (st.mtimeMs < since) return null;
+    const sig = `${st.mtimeMs}|${st.size}`;
+    const had = this.logs.get(file);
+    if (had && had.sig === sig) return had.build;
+    const text = readPart(file, { tail: LOG_MAX });
+    const build = { ...readBuild(text), file, ended: st.mtimeMs, cmd: norm((/^Command line: (.+)$/m.exec(text) || [])[1] || '') };
+    this.logs.set(file, { sig, build });
+    return build;
+  }
+  /** The project's newest build, from the logs UnrealBuildTool keeps (Log.txt and about ten Log-backup-….txt). */
+  lastBuild(root) {
+    const dir = path.dirname(this.buildLog);
+    const inside = norm(root).replace(/\/+$/, '') + '/';
+    let files;
+    try {
+      files = fs.readdirSync(dir).filter((f) => f === path.basename(this.buildLog) || /^Log-backup-.*\.txt$/i.test(f))
+        .map((f) => ({ f: path.join(dir, f), at: fs.statSync(path.join(dir, f)).mtimeMs })).sort((a, b) => b.at - a.at);
+    } catch { return null; }
+    for (const { f } of files) {
+      const b = this.readBuildLog(f);
+      if (b && b.cmd.includes(inside) && !/-mode=/.test(b.cmd)) return b;
+    }
+    return null;
+  }
+  /** The last build, if it failed: what the page shows about it. */
+  failedBuild(root) {
+    const b = this.lastBuild(root);
+    if (!b || b.ok || (b.ok === null && Date.now() - b.ended < QUIET_MS)) return null;
+    const n = b.errors.length;
+    return { stopped: b.ok === null && !n, ended: b.ended, seconds: b.seconds, errors: n, files: b.files, why: buildReasons(b) };
+  }
   /** The log behind a row (its id) or behind the last finished test (''), with the lines where it went wrong. */
   details(root, id) {
+    if (id === ':build') {
+      const b = this.lastBuild(root);
+      return b ? { file: b.file, lines: buildExcerpt(readPart(b.file, { tail: LOG_MAX }), b, root) } : { file: '', lines: [] };
+    }
     const p = this.projects.get(root);
     const q = this.readQueue(root);
     const file = id ? (q && Array.isArray(q.items) && q.items.some((i) => i.id === id) ? this.logOf(q, id, this.results(q)[id]) : '') : (p && p.finished && p.finished.log) || '';
@@ -452,8 +597,9 @@ class BuildWatch {
       ready: true, error: this.error, now, expected: now ? this.expected(now, history) : 0,
       title: q.title, rows: q.rows.map((r) => ({ ...r, usual: usual(history, r.key) })),
       build: usual(history, 'build'), changed: now ? null : this.changed(root), finished: p.finished,
+      failed: now && now.kind === 'build' ? null : this.failedBuild(root),
     };
   }
 }
 
-module.exports = { decode, BuildWatch, testKey, label, findWork, usual, logTimes, buildProgress, parseResults, queueRows, verdict, checkLine, readChecks, reasons, excerpt };
+module.exports = { decode, BuildWatch, testKey, label, findWork, usual, logTimes, buildProgress, parseResults, queueRows, buildError, sayError, readBuild, buildReasons, buildExcerpt, verdict, checkLine, readChecks, reasons, excerpt };

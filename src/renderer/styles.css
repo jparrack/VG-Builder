@@ -860,6 +860,12 @@ textarea.ach-unlock { min-height: 90px; }
 .bw-why ul { list-style: none; margin: 0 0 3px; padding: 0; color: var(--text); }
 .bw-why li { margin: 1px 0; overflow-wrap: anywhere; }
 .bw-row.again .bw-why ul { color: var(--muted); }
+.bw-hint { font-size: 12px; margin: 1px 0 5px; }
+.bw-failed { margin-top: 14px; padding: 14px 18px; border: 1px solid var(--bad-line); border-radius: var(--r-l); background: var(--panel); min-width: 0; }
+.bw-failed h3 { margin: 0; font: 600 16px var(--display); color: var(--bad); }
+.bw-failed > p { margin: 2px 0 8px; font-variant-numeric: tabular-nums; }
+.bw-failed .bw-why { font-size: 13px; }
+.bw-failed .bw-why li { margin: 4px 0; }
 .bw-log { margin: 8px 0 6px; }
 .bw-log .actions { display: flex; flex-wrap: wrap; gap: 6px; }
 .bw-log p { margin: 0 0 4px; }
