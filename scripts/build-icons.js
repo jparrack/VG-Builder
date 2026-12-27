@@ -27,8 +27,31 @@ const svgs = {
   white: wrap(mark('#fff', '#fff')),
   tile: wrap(`<rect width="256" height="256" rx="52" fill="${DARK}"/><g transform="translate(29 28) scale(.775)">${mark(YELLOW, PALE)}</g>`),
   // For 24 px and below: the same drawing, filling more of the tile so that it stays clear.
-  tileSmall: wrap(`<rect width="256" height="256" rx="40" fill="${DARK}"/><g transform="translate(7.7 8.6) scale(.94)">${mark(YELLOW, PALE)}</g>`),
 };
+
+// The same logo for the smallest icons, placed on whole pixels. Shrinking the big one leaves the hat's grooves
+// and the eyes between pixels, and they smudge (Windows shows 24 px on a taskbar at 100% scaling).
+// Numbers are pixels: hat = [left edge of the dome, left groove, top], brim and face = [left, top, bottom],
+// eyes = [left, top, size, width of the D-pad's arms]. The right side mirrors the left.
+const SMALL = {
+  16: { hat: [3, 6, 1], brim: [1, 6, 8], face: [3, 9, 15], eyes: [4, 10, 3, 1] },
+  20: { hat: [4, 7, 2], brim: [2, 8, 10], face: [3, 11, 18], eyes: [4, 12, 5, 1] },
+  24: { hat: [5, 9, 2], brim: [2, 10, 12], face: [4, 13, 22], eyes: [5, 14, 6, 2] },
+};
+function tileSmall(n) {
+  const { hat: [dome, groove, top], brim: [bx, bt, bb], face: [fx, ft, fb], eyes: [ex, ey, e, arm] } = SMALL[n];
+  const c = n / 2;
+  const R = c - dome;
+  const y = bt - Math.sqrt(R * R - (c - groove) ** 2); // where the dome meets the groove
+  const bar = (e - arm) / 2;
+  const f = n / 8;
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${n} ${n}"><title>VG Builder</title><rect width="${n}" height="${n}" rx="${n * 52 / 256}" fill="${DARK}"/>`
+    + `<path fill="${YELLOW}" d="M${dome} ${bt}A${R} ${R} 0 0 1 ${groove} ${y}V${bt}ZM${n - dome} ${bt}A${R} ${R} 0 0 0 ${n - groove} ${y}V${bt}Z"/>`
+    + `<rect x="${groove + 1}" y="${top}" width="${n - 2 * groove - 2}" height="${bt - top}" rx="${n / 32}" fill="${YELLOW}"/><rect x="${groove + 1}" y="${bt - 2}" width="${n - 2 * groove - 2}" height="2" fill="${YELLOW}"/>`
+    + `<rect x="${bx}" y="${bt}" width="${n - 2 * bx}" height="${bb - bt}" rx="${n / 32}" fill="${YELLOW}"/>`
+    + `<path fill="${PALE}" d="M${fx} ${ft}H${n - fx}V${fb - f}A${f} ${f} 0 0 1 ${n - fx - f} ${fb}H${fx + f}A${f} ${f} 0 0 1 ${fx} ${fb - f}Z"/>`
+    + `<path fill="${DARK}" d="M${ex + bar} ${ey}h${arm}v${e}h-${arm}zM${ex} ${ey + bar}h${e}v${arm}h-${e}z"/><circle cx="${n - ex - e / 2}" cy="${ey + e / 2}" r="${e / 2}" fill="${DARK}"/></svg>\n`;
+}
 
 // 32-bit BMP entry (the format every Windows version reads at small sizes).
 function bmpEntry(size, rgba) {
@@ -84,14 +107,14 @@ app.whenReady().then(async () => {
   const out = (rel, data) => { fs.mkdirSync(path.dirname(path.join(ROOT, rel)), { recursive: true }); fs.writeFileSync(path.join(ROOT, rel), data); console.log('wrote', rel); };
   const entries = [];
   for (const size of [16, 20, 24, 32, 40, 48, 64, 128, 256]) {
-    const r = await render(size <= 24 ? svgs.tileSmall : svgs.tile, size);
+    const r = await render(SMALL[size] ? tileSmall(size) : svgs.tile, size);
     entries.push({ size, data: size === 256 ? r.png : bmpEntry(size, r.rgba) });
   }
   out('src/assets/icon.ico', ico(entries));
   out('src/assets/icon.png', (await render(svgs.tile, 256)).png);
   out('src/assets/logo.svg', svgs.tile);
   out('docs/logo/app-icon.svg', svgs.tile);
-  out('docs/logo/app-icon-small.svg', svgs.tileSmall);
+  out('docs/logo/app-icon-small.svg', tileSmall(24));
   out('docs/logo/app-icon-1024.png', (await render(svgs.tile, 1024)).png);
   out('docs/logo/symbol-on-dark.svg', svgs.symbolOnDark);
   out('docs/logo/symbol-on-light.svg', svgs.symbolOnLight);
