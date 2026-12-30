@@ -152,9 +152,9 @@ const game = (extra = {}, skip = '') => ({
   assert.match(odd.find((x) => x.level === 'info').text, /1 kind of test/);
 
   // What one game's saves say about themselves
-  const shop = (ledger) => new Map(checkFacts({ world: { 'Stock/tin_001': { state: 0 }, ...Object.fromEntries([2, 3, 4, 5].map((n) => [`Stock/tin_00${n}`, { state: 2 }])), 'Stock/gone_001': { state: 2 }, 'Stock/beam_001': { state: 2 }, 'Stock/pda_001': { state: 0 }, 'RubbishBins/Bin1': { count: 7 }, StockLedger: ledger }, mess: { preset: 'hard' } }));
+  const shop = (ledger) => new Map(checkFacts({ world: { 'Stock/tin_001': { state: 0 }, ...Object.fromEntries([2, 3, 4, 5].map((n) => [`Stock/tin_00${n}`, { state: 2 }])), 'Stock/gone_001': { state: 2 }, 'Stock/beam_001': { state: 2, placement: { rack: '001-01' } }, 'Stock/beam_002': { state: 2, placement: { rack: '001-02' } }, 'Stock/beam_003': { state: 2, placement: { rack: '001-02' } }, 'Stock/pda_001': { state: 0 }, 'RubbishBins/Bin1': { count: 7 }, StockLedger: ledger }, mess: { preset: 'hard' } }));
   assert.deepEqual([...shop({ tally: [3, 5, 2], paid_bays: { a: true }, earned: 9, spent: { x: 4, y: 1 } })],
-    [['Items on shelves', '5 of 6'], ['In the right place', '3'], ['Not on a shelf', '1'], ['Bays finished', '1'], ['Bays still to finish', '2'], ['Points earned', '9'], ['Points spent', '5'], ['Rubbish binned', '7'], ['Mess', 'hard']]);
+    [['Items on shelves', '5 of 6'], ['In the right place', '3'], ['Not on a shelf', '1'], ['Bays finished', '1 of 2'], ['Points earned', '9'], ['Points spent', '5'], ['Rubbish binned', '7'], ['Mess', 'hard']]);
   assert.deepEqual([...shop({}).keys()], ['Rubbish binned', 'Mess'], 'what an older save lacks is left out');
 
   // Damaged, and other kinds of save

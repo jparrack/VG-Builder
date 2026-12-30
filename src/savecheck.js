@@ -141,16 +141,16 @@ const PROFILES = [{
     for (const s of build ? build.sources : []) if (/\.(tscn|tres)$/.test(s.path)) (s.path.startsWith('store_objects/stock/') ? inStock : elsewhere).add(path.posix.basename(s.path).replace(/(_data)?\.\w+$/, ''));
     const stock = build ? [...world.keys()].filter((k) => k.startsWith('Stock/') && (inStock.has(kindOf(k)) || !elsewhere.has(kindOf(k)))).length : 0;
     const ledger = world.get('StockLedger');
+    const bays = new Set([...world.values()].map((v) => v instanceof Map && v.get('placement') instanceof Map && v.get('placement').get('rack')).filter(Boolean)).size;
     const mess = r.get('mess') instanceof Map ? r.get('mess') : new Map();
-    // The game's own count: items in the right place, items on shelves, bays not finished yet
+    // The game's own count: items in the right place, items on shelves, bays that aren't full
     const tally = Array.isArray(ledger.get('tally')) && ledger.get('tally').length === 3 && ledger.get('tally').every(Number.isFinite) ? ledger.get('tally') : null;
     const total = (m) => (m instanceof Map ? [...m.values()].reduce((n, x) => n + (Number(x) || 0), 0) : 0);
     const binned = [...world].filter(([k]) => k.startsWith('RubbishBins/')).reduce((n, [, v]) => n + (v instanceof Map ? Number(v.get('count')) || 0 : 0), 0);
     return [
       tally ? ['Items on shelves', stock ? `${num(tally[1])} of ${num(stock)}` : num(tally[1])] : null, tally ? ['In the right place', num(tally[0])] : null,
       tally && stock ? ['Not on a shelf', num(Math.max(0, stock - tally[1]))] : null,
-      ledger.get('paid_bays') instanceof Map ? ['Bays finished', num(ledger.get('paid_bays').size)] : null, // those that have given their bonus
-      tally ? ['Bays still to finish', num(tally[2])] : null,
+      ledger.get('paid_bays') instanceof Map ? ['Bays finished', bays ? `${num(ledger.get('paid_bays').size)} of ${num(bays)}` : num(ledger.get('paid_bays').size)] : null, // those that have given their bonus
       typeof ledger.get('earned') === 'number' ? ['Points earned', num(ledger.get('earned'))] : null,
       ledger.get('spent') instanceof Map ? ['Points spent', num(total(ledger.get('spent')))] : null,
       ['Rubbish binned', num(binned)],
