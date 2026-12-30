@@ -7,7 +7,7 @@ const os = require('node:os');
 const path = require('node:path');
 const zlib = require('node:zlib');
 const { Nums, decodeVariant, readSettings, inspectBuild, compareBuilds, findBuilds, previousOf, versionIn, guessSource, isTestName, userDir } = require('../src/godotbuild');
-const { findSaves, readSave, checkContents, checkSave, readLog, readLogs } = require('../src/savecheck');
+const { findSaves, readSave, checkContents, checkSave, facts, readLog, readLogs } = require('../src/savecheck');
 const { Store } = require('../src/store');
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'vgb-gb-'));
@@ -128,6 +128,7 @@ const game = (extra = {}, skip = '') => ({
   assert.equal(userDir({ 'application/config/name': 'G', 'application/config/use_custom_user_dir': true, 'application/config/custom_user_dir_name': '../../evil' }, tmp), '', 'never outside AppData');
 
   // Saves
+  const checkFacts = (v) => facts(readSave(stored(v)).value);
   const world = (more = {}) => ({ level: 'res://main.tscn', play_seconds: 4000.5, things: { ...Object.fromEntries(items.flatMap((n, i) => [1, 2].map((k) => [`Stock/${n}_00${k}`, { at: new T(i, 0, k) }]))), ...more } });
   const say = (r, level) => r.checks.filter((x) => x.level === level).map((x) => x.text).join(' | ');
   const save = path.join(tmp, 'user', 'saves', 'one.sav');
@@ -149,6 +150,12 @@ const game = (extra = {}, skip = '') => ({
   assert.match(odd.find((x) => x.level === 'bad').items[0], /tin_b_003/);
   assert.deepEqual(odd.find((x) => x.level === 'warn').items, ['Stock/tin_a_001 and Stock/tin_b_004']);
   assert.match(odd.find((x) => x.level === 'info').text, /1 kind of test/);
+
+  // What one game's saves say about themselves
+  const shop = (ledger) => new Map(checkFacts({ world: { 'Stock/tin_001': { state: 0 }, 'Stock/tin_002': { state: 2 }, 'RubbishBins/Bin1': { count: 7 }, StockLedger: ledger }, mess: { preset: 'hard' } }));
+  assert.deepEqual([...shop({ tally: [3, 5, 2], paid_bays: { a: true }, earned: 9, spent: { x: 4, y: 1 } })],
+    [['Items on shelves', '5'], ['In the right place', '3'], ['Still loose', '1'], ['Bays finished', '1'], ['Bays still to finish', '2'], ['Points earned', '9'], ['Points spent', '5'], ['Rubbish binned', '7'], ['Mess', 'hard']]);
+  assert.deepEqual([...shop({}).keys()], ['Still loose', 'Rubbish binned', 'Mess'], 'what an older save lacks is left out');
 
   // Damaged, and other kinds of save
   const raw = stored(world());

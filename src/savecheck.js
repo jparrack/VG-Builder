@@ -138,13 +138,16 @@ const PROFILES = [{
     const loose = stock.filter(([, v]) => v.get('state') === 0).length;
     const ledger = world.get('StockLedger');
     const mess = r.get('mess') instanceof Map ? r.get('mess') : new Map();
+    // The game's own count: items in the right place, items on shelves, bays not finished yet
+    const tally = Array.isArray(ledger.get('tally')) && ledger.get('tally').length === 3 && ledger.get('tally').every(Number.isFinite) ? ledger.get('tally') : null;
     const total = (m) => (m instanceof Map ? [...m.values()].reduce((n, x) => n + (Number(x) || 0), 0) : 0);
     const binned = [...world].filter(([k]) => k.startsWith('RubbishBins/')).reduce((n, [, v]) => n + (v instanceof Map ? Number(v.get('count')) || 0 : 0), 0);
     return [
-      ['Stock put away', `${num(stock.length - loose)} of ${num(stock.length)}`], ['Still loose', num(loose)],
-      ledger.get('paid_bays') instanceof Map ? ['Bays paid for', num(ledger.get('paid_bays').size)] : null,
-      typeof ledger.get('earned') === 'number' ? ['Earned', num(ledger.get('earned'))] : null,
-      ledger.get('spent') instanceof Map ? ['Spent', num(total(ledger.get('spent')))] : null,
+      tally ? ['Items on shelves', num(tally[1])] : null, tally ? ['In the right place', num(tally[0])] : null, ['Still loose', num(loose)],
+      ledger.get('paid_bays') instanceof Map ? ['Bays finished', num(ledger.get('paid_bays').size)] : null, // those that have given their bonus
+      tally ? ['Bays still to finish', num(tally[2])] : null,
+      typeof ledger.get('earned') === 'number' ? ['Points earned', num(ledger.get('earned'))] : null,
+      ledger.get('spent') instanceof Map ? ['Points spent', num(total(ledger.get('spent')))] : null,
       ['Rubbish binned', num(binned)],
       typeof mess.get('preset') === 'string' ? ['Mess', mess.get('preset')] : null,
     ].filter(Boolean);
