@@ -129,13 +129,17 @@ function kinds(root) {
   return groups;
 }
 
-// What only one game's saves have. match(root), facts(root): [[label, value]], checks(root): [check]
+// What only one game's saves have. match(root), facts(root, build): [[label, value]], checks(root): [check]
 const PROFILES = [{
   match: (r) => r instanceof Map && r.get('world') instanceof Map && r.get('world').get('StockLedger') instanceof Map,
-  facts(r) {
+  facts(r, build) {
     const world = r.get('world');
-    const stock = [...world].filter(([k, v]) => k.startsWith('Stock/') && v instanceof Map);
-    const loose = stock.filter(([, v]) => v.get('state') === 0).length;
+    // The save keeps rack parts, devices and props with the stock. Where the build has them tells them apart;
+    // an item the build doesn't have (renamed, removed) counts as stock.
+    const inStock = new Set();
+    const elsewhere = new Set();
+    for (const s of build ? build.sources : []) if (/\.(tscn|tres)$/.test(s.path)) (s.path.startsWith('store_objects/stock/') ? inStock : elsewhere).add(path.posix.basename(s.path).replace(/(_data)?\.\w+$/, ''));
+    const stock = build ? [...world.keys()].filter((k) => k.startsWith('Stock/') && (inStock.has(kindOf(k)) || !elsewhere.has(kindOf(k)))).length : 0;
     const ledger = world.get('StockLedger');
     const mess = r.get('mess') instanceof Map ? r.get('mess') : new Map();
     // The game's own count: items in the right place, items on shelves, bays not finished yet
@@ -143,7 +147,8 @@ const PROFILES = [{
     const total = (m) => (m instanceof Map ? [...m.values()].reduce((n, x) => n + (Number(x) || 0), 0) : 0);
     const binned = [...world].filter(([k]) => k.startsWith('RubbishBins/')).reduce((n, [, v]) => n + (v instanceof Map ? Number(v.get('count')) || 0 : 0), 0);
     return [
-      tally ? ['Items on shelves', num(tally[1])] : null, tally ? ['In the right place', num(tally[0])] : null, ['Still loose', num(loose)],
+      tally ? ['Items on shelves', stock ? `${num(tally[1])} of ${num(stock)}` : num(tally[1])] : null, tally ? ['In the right place', num(tally[0])] : null,
+      tally && stock ? ['Not on a shelf', num(Math.max(0, stock - tally[1]))] : null,
       ledger.get('paid_bays') instanceof Map ? ['Bays finished', num(ledger.get('paid_bays').size)] : null, // those that have given their bonus
       tally ? ['Bays still to finish', num(tally[2])] : null,
       typeof ledger.get('earned') === 'number' ? ['Points earned', num(ledger.get('earned'))] : null,
@@ -159,14 +164,14 @@ const PROFILES = [{
 }];
 
 /** What a read save says about itself. */
-function facts(root) {
+function facts(root, build = null) {
   const out = [];
   if (!(root instanceof Map)) return out;
   const get = (re) => { const k = [...root.keys()].find((x) => re.test(String(x))); return k === undefined ? undefined : root.get(k); };
   const played = get(/^(play_?(time|seconds)|time_?played|seconds_?played)$/i);
   if (typeof played === 'number' && played > 0 && played < 1e8) out.push(['Time played', played < 3600 ? `${Math.max(1, Math.round(played / 60))} min` : `${Math.floor(played / 3600)} h ${Math.round((played % 3600) / 60) % 60} min`]);
   const p = PROFILES.find((x) => x.match(root));
-  return p ? [...out, ...p.facts(root)] : out;
+  return p ? [...out, ...p.facts(root, build)] : out;
 }
 
 /** The checks on what is in a save. build: from inspectBuild, or null. Checks are { level: ok | info | warn | bad, text, items?, build?: true when the build is what's wrong }. */
@@ -259,7 +264,7 @@ async function checkSave(file, build) {
     }
   } else if (!s.unknown) checks.push({ level: 'info', text: 'There is no backup beside this save' });
   const has = (l) => checks.some((c) => c.level === l);
-  return { verdict: s.unknown ? 'unknown' : checks.some((c) => c.level === 'bad' && !c.build) ? 'bad' : has('bad') ? 'build' : has('warn') ? 'warn' : 'ok', format: s.format || '', facts: s.error ? [] : facts(s.value), checks: checks.map((c) => (c.items ? { ...c, more: Math.max(0, c.items.length - 200), items: c.items.slice(0, 200) } : c)) };
+  return { verdict: s.unknown ? 'unknown' : checks.some((c) => c.level === 'bad' && !c.build) ? 'bad' : has('bad') ? 'build' : has('warn') ? 'warn' : 'ok', format: s.format || '', facts: s.error ? [] : facts(s.value, build), checks: checks.map((c) => (c.items ? { ...c, more: Math.max(0, c.items.length - 200), items: c.items.slice(0, 200) } : c)) };
 }
 
 // ---------------------------------------------------------------- logs
