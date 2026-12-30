@@ -157,6 +157,12 @@ Still open:
   them (src/godotbuild.js, src/savecheck.js). Follow-ups: builds inside zips;
   saves stored as Godot resources; the source suggestions for sounds on the
   Assets page too; the same through the Claude integration.
+- **Overstocks support** (a friend's co-op store tidy-up game, made in Godot;
+  they're happy for it to be named). The save check shows its progress since
+  0.15.1. Next: read the store layout in the build (`homes` in
+  `*_layout.tres`, `counts` in `*_manifest.tres`) to list what each unfinished
+  bay still needs and which items are on the wrong shelf; name the game in the
+  panel.
 - **For games with lots of items** (from looking at a tidy-up game with hundreds of
   stock items): an item catalogue with colour variants grouped, imported from
   a spreadsheet or the Godot source; item checks (no home, no mesh,
