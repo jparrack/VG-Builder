@@ -122,6 +122,59 @@ const golemLib = require('./golem');
 const gddCopy = require('./gddcopy');
 const { BuildWatch } = require('./buildwatch');
 const buildWatch = new BuildWatch();
+const godotBuild = require('./godotbuild');
+const saveCheck = require('./savecheck');
+
+// ------------------------------------------------- exported Godot builds
+// Build Watch in Godot projects. The page names builds and saves by a key from
+// the last list, so it can only ask about files that were found or picked here.
+const buildLists = new Map(); // project id -> builds, newest first
+const buildInfo = new Map(); // "file|size|time" -> what inspectBuild found; the last few
+const knownSaves = new Map(); // project id -> Map key -> save
+async function listBuilds(id) {
+  const dirs = (projEntry(id) || {}).buildDirs || [];
+  const list = await godotBuild.findBuilds([store.rootOf(id), ...dirs]);
+  buildLists.set(id, list);
+  return {
+    dirs: dirs.map((dir) => ({ dir, missing: !fs.existsSync(dir) })),
+    builds: list.map((b) => {
+      const prev = godotBuild.previousOf(list, b.file);
+      return { key: godotBuild.digest(b.file), stamp: `${b.size}|${b.at}`, name: b.name, file: b.file, version: b.version, size: b.size, at: b.at, previous: prev ? godotBuild.digest(prev) : null };
+    }),
+  };
+}
+async function knownBuild(id, key) {
+  if (!buildLists.has(id)) await listBuilds(id);
+  const b = buildLists.get(id).find((x) => godotBuild.digest(x.file) === key);
+  if (!b) throw new Error('That build is gone.');
+  return b;
+}
+async function inspected(id, key) {
+  const b = await knownBuild(id, key);
+  const st = await fsp.stat(b.file).catch(() => null);
+  if (!st) throw new Error('That build is gone.');
+  const k = `${b.file}|${st.size}|${st.mtimeMs}`;
+  if (!buildInfo.has(k)) {
+    const work = godotBuild.inspectBuild(b.file, { appData: app.getPath('appData') });
+    buildInfo.set(k, work);
+    work.catch(() => buildInfo.delete(k));
+    if (buildInfo.size > 6) buildInfo.delete(buildInfo.keys().next().value);
+  }
+  return buildInfo.get(k);
+}
+function rememberSaves(id, list) {
+  if (!knownSaves.has(id)) knownSaves.set(id, new Map());
+  return list.map((s) => {
+    const key = godotBuild.digest(s.file);
+    knownSaves.get(id).set(key, s);
+    return { key, name: s.name, file: s.file, size: s.size, at: s.at, backup: !!s.backup };
+  });
+}
+function knownSave(id, key) {
+  const s = knownSaves.has(id) && knownSaves.get(id).get(key);
+  if (!s) throw new Error('That save is gone.');
+  return s;
+}
 
 // ---------------------------------------------- design doc Markdown copy
 // Inside the project folder the path is kept with the project (relative, so
@@ -446,6 +499,7 @@ const handlers = {
   'claims:set': (id, refs, minutes) => store.setClaims(id, refs, minutes),
   'assets:relink': (id, from, to) => store.relinkAsset(id, from, to),
   'external:upsert': (id, item, opts) => store.upsertExternal(id, item || {}, opts || {}),
+  'external:add': (id, items) => store.addExternals(id, (Array.isArray(items) ? items : []).slice(0, 1000)),
   'external:remove': (id, extId) => store.removeExternal(id, extId),
   'tools:upsert': (id, tools) => store.upsertTools(id, Array.isArray(tools) ? tools : [tools]),
   'tools:remove': (id, toolId) => store.removeTool(id, toolId),
@@ -498,6 +552,62 @@ const handlers = {
     if (!file) throw new Error('That log is gone.');
     if (reveal) return shell.showItemInFolder(file);
     const err = await shell.openPath(file);
+    if (err) throw new Error(err);
+  },
+  'builds:list': (id) => listBuilds(id),
+  'builds:addDir': async (id) => {
+    const r = await dialog.showOpenDialog(win, { title: 'Choose the folder your builds are in', properties: ['openDirectory'] });
+    const e = projEntry(id);
+    if (r.canceled || !r.filePaths[0] || !e) return null;
+    const dir = r.filePaths[0];
+    if (!(e.buildDirs || []).some((d) => samePath(d, dir))) {
+      e.buildDirs = [...(e.buildDirs || []), dir];
+      await store.saveConfig();
+    }
+    return listBuilds(id);
+  },
+  'builds:removeDir': async (id, dir) => {
+    const e = projEntry(id);
+    if (e && e.buildDirs) {
+      e.buildDirs = e.buildDirs.filter((d) => d !== dir);
+      await store.saveConfig();
+    }
+    return listBuilds(id);
+  },
+  'builds:inspect': async (id, key) => {
+    const { sources, ...info } = await inspected(id, key);
+    return info;
+  },
+  'builds:compare': async (id, from, to) => {
+    const c = godotBuild.compareBuilds(await inspected(id, from), await inspected(id, to));
+    // The page shows the first few hundred of each.
+    for (const k of ['added', 'removed', 'changed', 'moved']) c[k] = { count: c[k].length, items: c[k].slice(0, 300) };
+    return c;
+  },
+  'builds:reveal': async (id, key) => shell.showItemInFolder((await knownBuild(id, key)).file),
+  'builds:saves': async (id, key) => {
+    const { userDir } = await inspected(id, key);
+    return { dir: userDir, saves: rememberSaves(id, await saveCheck.findSaves(userDir)) };
+  },
+  'builds:pickSave': async (id) => {
+    const r = await dialog.showOpenDialog(win, { title: 'Choose a save file', properties: ['openFile'], filters: [{ name: 'All files', extensions: ['*'] }] });
+    if (r.canceled || !r.filePaths[0]) return null;
+    const file = r.filePaths[0];
+    const st = await fsp.stat(file);
+    return rememberSaves(id, [{ file, name: path.basename(file), size: st.size, at: st.mtimeMs }])[0];
+  },
+  'builds:checkSave': async (id, key, save) => {
+    const s = knownSave(id, save);
+    return saveCheck.checkSave(s.file, await inspected(id, key));
+  },
+  'builds:revealSave': (id, save) => shell.showItemInFolder(knownSave(id, save).file),
+  'builds:logs': async (id, key) => {
+    const { userDir } = await inspected(id, key);
+    return userDir ? saveCheck.readLogs(userDir) : { files: [], groups: [] };
+  },
+  'builds:openLogs': async (id, key) => {
+    const { userDir } = await inspected(id, key);
+    const err = userDir ? await shell.openPath(path.join(userDir, 'logs')) : 'This game has no logs on this PC.';
     if (err) throw new Error(err);
   },
   // Open the project in GOLEM (GodotHub) with its documented CLI: `godothub open <path>`.

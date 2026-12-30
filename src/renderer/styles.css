@@ -935,3 +935,48 @@ table.asset-list tr.clickable:hover td:first-child { background: linear-gradient
 .bw-key span { display: inline-flex; align-items: center; gap: 6px; }
 .bw-key .bw-seg { display: inline-block; flex: none; width: 10px; height: 10px; cursor: default; }
 .bw-key .bw-seg:hover { outline: none; }
+
+/* Build Watch in Godot projects: the builds on the left, the chosen one on the right. */
+.gb { display: grid; grid-template-columns: minmax(200px, 270px) minmax(0, 1fr); gap: 0 26px; align-items: start; max-width: 1300px; }
+.gb-side { position: sticky; top: 0; min-width: 0; }
+.gb-list { display: flex; flex-direction: column; gap: 4px; }
+.gb-build { display: flex; flex-direction: column; gap: 2px; padding: 9px 12px; text-align: left; border: 1px solid transparent; border-radius: var(--r-m); background: none; color: var(--text); font: inherit; cursor: pointer; }
+.gb-build:hover { background: var(--panel); }
+.gb-build[aria-pressed="true"] { background: var(--panel); border-color: var(--line); box-shadow: inset 3px 0 0 var(--signal); }
+.gb-build .muted { font-size: 12px; font-variant-numeric: tabular-nums; }
+.gb-name { font-weight: 600; overflow-wrap: anywhere; }
+.gb-dirs { margin-top: 16px; font-size: 12px; }
+.gb-dir { display: flex; align-items: center; gap: 8px; margin-top: 5px; min-width: 0; }
+.gb-dir .mono { flex: 1; min-width: 0; }
+.gb-line { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; margin-bottom: 14px; }
+.gb-line select { width: auto; max-width: 100%; min-width: 0; }
+.gb-line h3, .gb-line > strong { flex: 1; margin: 0; }
+.gb-tabs { justify-content: space-between; margin-bottom: 18px; }
+.gb-facts { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 12px 20px; margin: 0 0 20px; }
+.panel > .gb-facts { margin-bottom: 0; }
+.gb-facts dt { color: var(--muted); font-size: 12px; }
+.gb-facts dd { margin: 1px 0 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.gb-check .check-text { min-width: 0; overflow-wrap: anywhere; }
+.gb-check .btn { flex: none; }
+.gb-check.info .check-mark { color: var(--muted); }
+.gb-note { font-size: 12px; margin-top: 1px; }
+p.gb-note { margin: -6px 0 10px; }
+.gb-items { margin-top: 3px; font-size: 12px; }
+.gb-items summary { cursor: pointer; color: var(--muted); width: fit-content; }
+.gb-items ul { margin: 5px 0 6px; padding: 8px 10px; list-style: none; max-height: 260px; overflow: auto; background: var(--input); border: 1px solid var(--line); border-radius: var(--r-s); font-family: var(--mono); font-size: 11.5px; line-height: 1.6; color: var(--text); white-space: pre-wrap; overflow-wrap: anywhere; }
+.gb-bar { grid-template-columns: 130px 1fr 74px 42px; }
+.gb-bar > span:nth-child(3) { text-align: right; font-variant-numeric: tabular-nums; }
+.gb-verdict { border-left-color: var(--warn); }
+.gb-verdict.ready { border-left-color: var(--ok); }
+.gb-verdict.blocked { border-left-color: var(--bad); }
+.gb-sum { margin: 0 0 16px; }
+.gb-files { list-style: none; margin: 0; padding: 0; }
+.gb-files li { display: flex; gap: 14px; padding: 4px 0; border-top: 1px solid var(--row-line); }
+.gb-path { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.gb-size { flex: none; color: var(--muted); font-variant-numeric: tabular-nums; }
+table.gb-credits td:nth-child(2) { width: 45%; }
+table.gb-credits input[type=text] { width: 100%; }
+@media (max-width: 900px) {
+  .gb { grid-template-columns: minmax(0, 1fr); }
+  .gb-side { position: static; margin-bottom: 18px; }
+}

@@ -1232,6 +1232,16 @@ class Store extends EventEmitter {
     });
   }
 
+  /** Several at once, such as the music found in a build: one line in Activity. */
+  addExternals(id, items) {
+    return this.mutate(id, (m) => {
+      const added = items.map((item) => ({ id: uid(), createdAt: new Date().toISOString(), ...cleanAssetFields(item), name: str(item.name, 300).trim() || 'Unnamed asset', category: str(item.category, 50) || 'other' }));
+      if (!added.length) return;
+      m.external.push(...added);
+      this.log(m, added.length === 1 ? `Added external asset "${added[0].name}"` : `Added ${added.length} external assets`, { assets: added.map((x) => `x:${x.id}`) });
+    });
+  }
+
   removeExternal(id, extId) {
     return this.mutate(id, (m) => {
       const x = m.external.find((x) => x.id === extId);

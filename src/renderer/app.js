@@ -771,7 +771,7 @@ function renderSidebar() {
         h('span', { class: 'chevron', 'aria-hidden': 'true' }))
       : h('button', { class: 'btn', style: 'width:100%', onclick: () => addProjectDialog() }, 'Add a project')),
     h('nav', { class: 'side-list', 'aria-label': 'Project pages' }, pages ? VIEW_GROUPS.map(([title, group]) => h('div', { class: 'side-section', role: 'group', 'aria-label': title },
-      group.filter(([k]) => k !== 'builds' || isUnrealProject()).map(([k, label]) => item(k, label)))) : null),
+      group.filter(([k]) => k !== 'builds' || hasBuildWatch()).map(([k, label]) => item(k, label)))) : null),
     h('div', { class: 'side-section side-pc' },
       h('button', { class: 'nav-item' + (state.page === 'installed' ? ' active' : ''), 'data-nav': 'installed', 'aria-current': state.page === 'installed' ? 'page' : null, title: 'Engines and tools installed on this PC', onclick: () => { state.page = 'installed'; render(); } },
         navIcon('installed'), h('span', { class: 'ellipsis' }, 'Installed engines & tools'),
@@ -1458,6 +1458,7 @@ const pageActions = {
   story: () => storyActions(),
   design: () => designActions(),
   achievements: () => achActions(),
+  builds: () => (isUnrealProject() ? null : h('button', { class: 'btn', title: 'Also look for builds in a folder outside this project', onclick: () => gbAddDir() }, 'Add builds folder…')),
   credits: () => exportButton(creditsExports),
   assets: () => (buildItems().length ? h('button', { class: 'btn', title: 'Track something that isn\'t a file in this folder, such as a marketplace pack or licensed music', onclick: () => externalDialog() }, '+ External asset') : null),
   tools: () => (state.meta.tools.length ? [
@@ -1481,7 +1482,7 @@ function renderMain() {
     main.replaceChildren(proj && !proj.available ? unavailableScreen(proj) : h('div', { class: 'empty' }, 'Loading…'));
     return;
   }
-  if (state.view === 'builds' && !isUnrealProject()) { state.view = 'overview'; renderSidebar(); }
+  if (state.view === 'builds' && !hasBuildWatch() && state.scan) { state.view = 'overview'; renderSidebar(); }
   // One row per page: its name, its sections and its actions.
   const head = h('div', { class: 'page-head' },
     h('h1', null, Object.fromEntries(VIEWS)[state.view]),
@@ -1490,7 +1491,7 @@ function renderMain() {
     state.scanning ? h('span', { class: 'muted', role: 'status' }, 'Scanning…') : null,
     pageActions[state.view] ? pageActions[state.view]() : null);
   const content = h('div', { class: 'content' + (['design', 'story', 'achievements'].includes(state.view) ? ' content-gdd' : '') });
-  const view = { overview: viewOverview, mywork: viewMyWork, design: viewDesign, story: viewStory, achievements: viewAchievements, assets: viewAssets, tools: viewTools, builds: viewBuildWatch, credits: viewCredits, activity: viewActivity, settings: viewSettings }[state.view];
+  const view = { overview: viewOverview, mywork: viewMyWork, design: viewDesign, story: viewStory, achievements: viewAchievements, assets: viewAssets, tools: viewTools, builds: isUnrealProject() ? viewBuildWatch : viewGodotBuilds, credits: viewCredits, activity: viewActivity, settings: viewSettings }[state.view];
   content.append(...[].concat(view()).filter((n) => n != null && n !== false)); // append(null) would print "null"
   const prevScroll = main.querySelector('.content') && state.view === main.dataset.view ? main.querySelector('.content').scrollTop : 0;
   main.dataset.view = state.view;

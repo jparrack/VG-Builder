@@ -72,8 +72,24 @@ contextBridge.exposeInMainWorld('vg', {
     details: (id, test) => call('buildwatch:details', id, test),
     openLog: (id, test, reveal) => call('buildwatch:openLog', id, test, reveal),
   },
+  // Exported Godot builds and their saves. Builds and saves go by the key that the lists give.
+  builds: {
+    list: (id) => call('builds:list', id),
+    addDir: (id) => call('builds:addDir', id),
+    removeDir: (id, dir) => call('builds:removeDir', id, dir),
+    inspect: (id, key) => call('builds:inspect', id, key),
+    compare: (id, from, to) => call('builds:compare', id, from, to),
+    reveal: (id, key) => call('builds:reveal', id, key),
+    saves: (id, key) => call('builds:saves', id, key),
+    pickSave: (id) => call('builds:pickSave', id),
+    checkSave: (id, key, save) => call('builds:checkSave', id, key, save),
+    revealSave: (id, save) => call('builds:revealSave', id, save),
+    logs: (id, key) => call('builds:logs', id, key),
+    openLogs: (id, key) => call('builds:openLogs', id, key),
+  },
   external: {
     upsert: (id, item, opts) => call('external:upsert', id, item, opts),
+    add: (id, items) => call('external:add', id, items),
     remove: (id, extId) => call('external:remove', id, extId),
   },
   tools: {

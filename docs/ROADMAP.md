@@ -152,6 +152,17 @@ Still open:
   run by the app's own exe as Node. While the app is open the tools run
   inside it over a private pipe (src/mcp-bridge.js). Follow-ups: writing
   dialogue graphs; editing tools and external assets; a one-click setup.
+- ~~**Godot builds and save check**~~ done in 0.15.0: Build Watch in Godot
+  projects inspects exported builds, compares them, and checks saves against
+  them (src/godotbuild.js, src/savecheck.js). Follow-ups: builds inside zips;
+  saves stored as Godot resources; the source suggestions for sounds on the
+  Assets page too; the same through the Claude integration.
+- **For games with lots of items** (from looking at a tidy-up game with hundreds of
+  stock items): an item catalogue with colour variants grouped, imported from
+  a spreadsheet or the Godot source; item checks (no home, no mesh,
+  duplicates, colours that are hard to tell apart); a table comparing
+  difficulty presets; a playtest log fed by the save check; a checklist of
+  actions with no sound yet.
 - Ideas not started:
   - Duplicate detection (identical files in several folders).
   - Per-asset change history from the Activity log.
